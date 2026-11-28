@@ -98,6 +98,7 @@ func aeInstallWebDialogs(_ webView: WKWebView) {
 // which moved the office's tab bar and ribbon off the top of the screen. The pages lay themselves out in the space
 // above the keyboard instead (shim: visualViewport), so the web view itself never scrolls.
 private var aeScrollLocks: [NSKeyValueObservation] = []
+private var aeKeyboardObservers: [Any] = []
 
 func aeLockWebViewScroll(_ webView: WKWebView) {
     let lock = {
@@ -115,9 +116,26 @@ func aeLockWebViewScroll(_ webView: WKWebView) {
         })
         // iPhone: focusing small text zoomed the whole app in (WebKit resets the zoom limits from the page); the app
         // stays at its own scale, and the editors zoom the document themselves
-        aeScrollLocks.append(sv.observe(\.zoomScale, options: [.new]) { sv, _ in
+        // WebKit animates that zoom and sets the scroll view's zoom limits again from the page, so a reset during the
+        // animation did not stay: the limits are pinned once more and the scale is returned to 1 now and after the
+        // animation, and again whenever the keyboard comes up (a tap into text is what starts it)
+        let unzoom = { [weak sv] in
+            guard let sv else { return }
+            if sv.minimumZoomScale != 1 { sv.minimumZoomScale = 1 }
+            if sv.maximumZoomScale != 1 { sv.maximumZoomScale = 1 }
             if abs(sv.zoomScale - 1) > 0.001 { sv.setZoomScale(1, animated: false) }
+            if sv.contentOffset != .zero { sv.contentOffset = .zero }
+        }
+        let soon = {
+            unzoom()
+            for t in [0.05, 0.2, 0.4, 0.7] { DispatchQueue.main.asyncAfter(deadline: .now() + t, execute: unzoom) }
+        }
+        aeScrollLocks.append(sv.observe(\.zoomScale, options: [.new]) { sv, _ in
+            if abs(sv.zoomScale - 1) > 0.001 { DispatchQueue.main.async(execute: soon) }
         })
+        for name in [UIResponder.keyboardWillShowNotification, UIResponder.keyboardDidShowNotification, UIResponder.keyboardDidChangeFrameNotification] {
+            aeKeyboardObservers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in soon() })
+        }
     }
     if Thread.isMainThread { lock() } else { DispatchQueue.main.async(execute: lock) }
 }

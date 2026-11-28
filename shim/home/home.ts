@@ -943,6 +943,23 @@ async function boot() {
   document.documentElement.lang = lang()
   installDiag('home')
   installPencilUi()
+  // iPhone: a tap into the Word page (11 pt text shown at about 40 %) made iOS zoom the whole app in, menus and all,
+  // until a double tap; the viewport's maximum-scale alone did not stop it. When the app's scale leaves 1, the viewport
+  // is set again, which WebKit answers by returning to scale 1 (the native side resets it too, AllEditorDialogs.swift).
+  {
+    const vv = window.visualViewport, meta = document.querySelector<HTMLMetaElement>('meta[name="viewport"]')
+    if (vv && meta) {
+      const base = meta.content
+      let busy = false
+      const back = () => {
+        if (busy || vv.scale <= 1.01) return
+        busy = true
+        meta.content = base.replace(/initial-scale=[\d.]+/, 'initial-scale=1.0001')
+        requestAnimationFrame(() => { meta.content = base; busy = false })
+      }
+      vv.addEventListener('resize', back); vv.addEventListener('scroll', back)
+    }
+  }
   try { await hydrate() } catch (e) { console.warn('[home hydrate]', e) }
   void pruneBackups() // save backups older than 30 days
   setTimeout(() => showGuide(el, lang() === 'ko'), 800) // once, on the first start
