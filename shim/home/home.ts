@@ -46,7 +46,11 @@ function saveTabs() {
   try { localStorage.setItem(TABS_KEY, JSON.stringify({ active, tabs: tabs.filter((x) => x.kind === 'app').map(({ app, path, title, importOf }) => ({ app, path, title, importOf })) })) } catch {}
 }
 function addTab(tab: Omit<Tab, 'id'>, focus = true): Tab {
-  const existing = tabs.find((x) => x.kind === tab.kind && x.app === tab.app && x.path && x.path === tab.path) ?? (tab.kind !== 'app' ? tabs.find((x) => x.kind === tab.kind) : undefined)
+  // one tab per document: a name may come in either Unicode form (the device lists decomposed iCloud names; the
+  // editors save under composed ones), so paths are kept and compared composed
+  if (tab.path) tab = { ...tab, path: tab.path.normalize('NFC') }
+  if (tab.importOf) tab = { ...tab, importOf: tab.importOf.normalize('NFC') }
+  const existing = tabs.find((x) => x.kind === tab.kind && x.app === tab.app && x.path && x.path.normalize('NFC') === tab.path) ?? (tab.kind !== 'app' ? tabs.find((x) => x.kind === tab.kind) : undefined)
   if (existing) { if (focus) activate(existing.id); return existing }
   const t2: Tab = { ...tab, id: 't' + Math.random().toString(36).slice(2, 8) }
   tabs.push(t2)
@@ -333,7 +337,7 @@ setInterval(() => {
   for (const x of tabs) {
     if (x.kind !== 'app') continue
     const p = tabPath(x)
-    if (p && p !== x.path) { const from = x.path ? x.path.slice(x.path.lastIndexOf('/') + 1) : undefined; x.path = p; x.title = p.slice(p.lastIndexOf('/') + 1); markUsed(x.title, from); changed = true
+    if (p && p.normalize('NFC') !== x.path?.normalize('NFC')) { const from = x.path ? x.path.slice(x.path.lastIndexOf('/') + 1) : undefined; x.path = p; x.title = p.slice(p.lastIndexOf('/') + 1); markUsed(x.title, from); changed = true
       // an imported copy saved under another name or format (.hwp → .hwpx): the copy goes now, not at close
       if (x.importOf && nfc(p) !== nfc(x.importOf) && !converting.has(x.id)) void retireCopy(x)
     }
