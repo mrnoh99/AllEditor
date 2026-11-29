@@ -27,6 +27,8 @@ export function start(app: string, register: (open: string | null) => void, prel
     // the conversion (home: convertImportedHwp) and any Save write the .hwpx in HWPX; an autosave leaves the copy alone
     ;(globalThis as any).__aeImportTarget = (p: string, automatic = false): string | null => {
       if (!imp || !/\.hwp$/i.test(p) || p.normalize('NFC') !== imp.normalize('NFC')) return null
+      // 설정 › 가져온 .hwp › .hwp 그대로 저장: the copy in HWP is the document, saved as .hwp
+      try { if (JSON.parse(localStorage.getItem('alleditor.settings') || '{}').hwpFormat === 'hwp') return null } catch {}
       if (automatic) return ''
       // a .hwpx of the same name is there already: replace it, or keep both (the new one numbered)
       const want = p.slice(p.lastIndexOf('/') + 1).replace(/\.hwp$/i, '.hwpx'), free = typedPath(want)

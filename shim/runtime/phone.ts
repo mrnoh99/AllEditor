@@ -11,11 +11,41 @@ html[data-device='phone'] .copilot:not(.collapsed) {
   z-index: 2000 !important; background: var(--chrome-bg, var(--surface, #fff));
   border-radius: 16px 16px 0 0; box-shadow: 0 -8px 30px rgba(0,0,0,.22); overflow: hidden;
 }
-/* the ribbon is folded: the header's Aa opens it (it takes a fifth to a third of a phone's height) */
-html[data-device='phone']:not(.ae-ribbon-open) .ribbon-collapsible,
+/* the ribbon is folded (the full one takes a fifth to a third of a phone's height; the header's Aa opens it): what
+   stays is one short row of the 홈 tab's text formatting (글꼴, 크기, 굵게 …, 맞춤, 목록), as 이음오피스's mobile app keeps
+   a few formatting buttons on screen. The groups of that row are marked data-ae-short (markShort below). */
+html[data-device='phone']:not(.ae-ribbon-open):not(.ae-short-ok) .ribbon-collapsible,
 html[data-device='phone']:not(.ae-ribbon-open) .hwp-topbar { display: none !important; }
-/* Excel lays out ribbon and sheet as two grid rows: with the ribbon folded the sheet takes the one row left */
-html[data-device='phone']:not(.ae-ribbon-open) main.app-shell { grid-template-rows: minmax(0, 1fr) !important; }
+/* Word and PowerPoint: .ribbon-tabs + .ribbon-body; Excel: its tab row + .ribbon (inside header.ribbon-collapsible) */
+html[data-device='phone']:not(.ae-ribbon-open) .ribbon-collapsible > :not(.ribbon-body):not(.ribbon),
+html[data-device='phone']:not(.ae-ribbon-open) .ribbon-body > :not([data-ae-short]),
+html[data-device='phone']:not(.ae-ribbon-open) .ribbon-collapsible > .ribbon > :not([data-ae-short]),
+html[data-device='phone']:not(.ae-ribbon-open) .ribbon-body > [data-ae-short] > :not(.ribbon-group-items):not(.ribbon-group-content),
+html[data-device='phone']:not(.ae-ribbon-open) .ribbon-collapsible > .ribbon > [data-ae-short] > :not(.ribbon-group-items):not(.ribbon-group-content) { display: none !important; }
+html[data-device='phone']:not(.ae-ribbon-open) .ribbon-body,
+html[data-device='phone']:not(.ae-ribbon-open) .ribbon-collapsible > .ribbon {
+  height: auto !important; min-height: 0 !important; max-height: none !important; padding: 3px 6px !important;
+  display: flex !important; flex-wrap: nowrap !important; align-items: center !important;
+  overflow-x: auto !important; overflow-y: hidden !important; scrollbar-width: none; -webkit-overflow-scrolling: touch;
+}
+html[data-device='phone']:not(.ae-ribbon-open) .ribbon-body::-webkit-scrollbar,
+html[data-device='phone']:not(.ae-ribbon-open) .ribbon-collapsible > .ribbon::-webkit-scrollbar { display: none; }
+html[data-device='phone']:not(.ae-ribbon-open) .ribbon-body > [data-ae-short],
+html[data-device='phone']:not(.ae-ribbon-open) .ribbon-collapsible > .ribbon > [data-ae-short] { flex: none !important; height: auto !important; padding: 0 4px !important; border: 0 !important; }
+html[data-device='phone']:not(.ae-ribbon-open) .ribbon-body > [data-ae-short] > *,
+html[data-device='phone']:not(.ae-ribbon-open) .ribbon-collapsible > .ribbon > [data-ae-short] > *,
+html[data-device='phone']:not(.ae-ribbon-open) .ribbon-body > [data-ae-short] .rb-row,
+html[data-device='phone']:not(.ae-ribbon-open) .ribbon-collapsible > .ribbon > [data-ae-short] .rb-row,
+html[data-device='phone']:not(.ae-ribbon-open) .ribbon-body > [data-ae-short] .rb-col,
+html[data-device='phone']:not(.ae-ribbon-open) .ribbon-collapsible > .ribbon > [data-ae-short] .rb-col,
+html[data-device='phone']:not(.ae-ribbon-open) .ribbon-body > [data-ae-short] .ribbon-rows,
+html[data-device='phone']:not(.ae-ribbon-open) .ribbon-collapsible > .ribbon > [data-ae-short] .ribbon-rows,
+html[data-device='phone']:not(.ae-ribbon-open) .ribbon-body > [data-ae-short] .inline-tools,
+html[data-device='phone']:not(.ae-ribbon-open) .ribbon-collapsible > .ribbon > [data-ae-short] .inline-tools {
+  display: flex !important; flex-direction: row !important; flex-wrap: nowrap !important; align-items: center !important; gap: 3px !important; height: auto !important;
+}
+/* Excel lays out ribbon and sheet as two grid rows: with the ribbon gone the sheet takes the one row left */
+html[data-device='phone']:not(.ae-ribbon-open):not(.ae-short-ok) main.app-shell { grid-template-rows: minmax(0, 1fr) !important; }
 /* the reading view's way out is the header's 편집 */
 html[data-device='phone'] #ae-viewer-exit.ae-edit { display: none !important; }
 html[data-device='phone'] .ai-panel-resizer { display: none !important; }
@@ -64,7 +94,12 @@ html[data-device='phone'] .sheet-body > .sheet-main { grid-column: 2 !important;
 `
 
 /** the 한글 editor draws its own bars inside its frame: they fold with the ribbon too */
-const STUDIO_CSS = `html[data-device='phone']:not(.ae-ribbon-open) #studio-header { display: none !important; }`
+/** the 한글 editor's folded ribbon keeps its formatting bar (글꼴, 크기, 굵게 …, 맞춤) as the short row */
+const STUDIO_CSS = `html[data-device='phone']:not(.ae-ribbon-open) #menu-bar,
+html[data-device='phone']:not(.ae-ribbon-open) #icon-toolbar { display: none !important; }
+html[data-device='phone']:not(.ae-ribbon-open) #style-bar { display: flex !important; flex-wrap: nowrap !important; overflow-x: auto !important; overflow-y: hidden; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+html[data-device='phone']:not(.ae-ribbon-open) #style-bar::-webkit-scrollbar { display: none; }
+html[data-device='phone']:not(.ae-ribbon-open) #style-bar > * { flex-shrink: 0; }`
 function studioDocs(): Document[] {
   const out: Document[] = []
   for (const f of Array.from(document.querySelectorAll('iframe'))) { try { const d = f.contentDocument; if (d?.documentElement) out.push(d) } catch {} }
@@ -95,6 +130,53 @@ function slidePager() {
   return bar
 }
 
+/** the controls of the short row: a ribbon group holding one of them is shown while the ribbon is folded */
+const SHORT = /^(글꼴|Font|굵게|Bold|기울임|Italic|밑줄|Underline|왼쪽 맞춤|가운데 맞춤|오른쪽 맞춤|양쪽 맞춤|Align|글머리|Bullet|번호 매기기|Numbering)/i
+function markShort() {
+  let any = false
+  // the PDF's ribbon is tools, not text formatting: it stays folded
+  if (document.documentElement.classList.contains('ae-app-pdf')) { document.documentElement.classList.remove('ae-short-ok'); return }
+  for (const g of Array.from(document.querySelectorAll<HTMLElement>('.ribbon-body > .ribbon-group, .ribbon-collapsible > .ribbon > .ribbon-group'))) {
+    const on = !g.querySelector('.ai-entry') && Array.from(g.querySelectorAll('button, select, input, [role=combobox]'))
+      .some((c) => SHORT.test((c.getAttribute('aria-label') || c.getAttribute('title') || c.getAttribute('data-tip') || '').trim()))
+    if (on) { any = true; if (!g.hasAttribute('data-ae-short')) g.setAttribute('data-ae-short', '') } else if (g.hasAttribute('data-ae-short')) g.removeAttribute('data-ae-short')
+  }
+  document.documentElement.classList.toggle('ae-short-ok', any)
+}
+/** the 홈 tab (the short row is made of its groups) */
+function homeTab() {
+  const tabs = Array.from(document.querySelectorAll<HTMLElement>('.ribbon-tabs .ribbon-tab:not(.ribbon-tab-file)'))
+  if (tabs[0] && !tabs[0].classList.contains('active')) tabs[0].click()
+}
+/** the page fills the phone's width: each editor's own 폭 맞춤 (the status bar's button, or 한글's) */
+function fitWidth() {
+  const b = document.querySelector<HTMLButtonElement>('.ae-fit-width')
+  if (b && !b.disabled) { b.click(); return true }
+  for (const d of studioDocs()) { const s = d.getElementById('sb-zoom-fit-width'); if (s) { (s as HTMLElement).click(); return true } }
+  return false
+}
+function installFit() {
+  // once the document is on screen (a page shown at 100% on a phone is wider than the screen), when the phone turns,
+  // and when the reading view gives the page back to the editor
+  let done = 0
+  const first = setInterval(() => {
+    if (document.getElementById('ae-loading') || !document.body) return
+    if (fitWidth() && ++done >= 2) clearInterval(first) // twice: the first layout of a page can still change
+  }, 2500)
+  setTimeout(() => clearInterval(first), 60000)
+  let w = innerWidth, t = 0
+  addEventListener('resize', () => {
+    if (Math.abs(innerWidth - w) < 60) return
+    w = innerWidth; clearTimeout(t); t = window.setTimeout(fitWidth, 500)
+  })
+  let viewing = false
+  new MutationObserver(() => {
+    const v = document.documentElement.classList.contains('ae-viewer')
+    if (viewing && !v) setTimeout(fitWidth, 500)
+    viewing = v
+  }).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
+}
+
 export function applyPhoneLayer() {
   if (!isPhone()) return
   document.documentElement.dataset.device = 'phone'
@@ -110,10 +192,13 @@ export function applyPhoneLayer() {
     if (d?.type !== 'ae-ribbon') return
     open = d.toggle ? !open : !!d.open
     document.documentElement.classList.toggle('ae-ribbon-open', open)
+    if (!open) homeTab() // the short row is the 홈 tab's
     syncStudio(open)
     for (const ms of [60, 300]) setTimeout(() => dispatchEvent(new Event('resize')), ms)
   })
   setInterval(() => syncStudio(open), 1500) // the studio frame appears after the page
+  setInterval(markShort, 1000) // the ribbon redraws its groups (tab changes, its own updates)
+  installFit()
   const add = () => {
     const s = document.createElement('style'); s.id = 'ae-phone'; s.textContent = CSS
     document.head.appendChild(s)
