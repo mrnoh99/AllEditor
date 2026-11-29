@@ -125,6 +125,13 @@ function phoneDocMenu(x: Tab) {
     document.body.append(m); setTimeout(() => m.remove(), 1800)
   })
   item(sendLabel(x), () => void sendDoc(x))
+  // PowerPoint's slide list and the PDF's page list are folded on a phone (phone.ts)
+  if (x.app === 'slides' || x.app === 'pdf') {
+    let shown = false
+    try { shown = !!w?.document?.documentElement?.classList.contains('ae-thumbs-open') } catch {}
+    const what = x.app === 'slides' ? (ko ? '슬라이드 목록' : 'slide list') : (ko ? '쪽 목록' : 'page list')
+    item(ko ? `${what} ${shown ? '숨기기' : '보기'}` : `${shown ? 'Hide' : 'Show'} the ${what}`, () => w?.postMessage({ type: 'ae-thumbs' }, '*'))
+  }
   item(ko ? '이름 바꾸기' : 'Rename', () => void renameTab(x))
   item(ko ? '문서 닫기' : 'Close document', () => void closeTab(x.id), 'danger')
   item(ko ? '취소' : 'Cancel', () => {}, 'cancel')

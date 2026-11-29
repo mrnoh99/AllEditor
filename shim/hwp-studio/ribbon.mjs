@@ -8,13 +8,17 @@
 // other tab is built from the studio's own menu items, so each button runs exactly the command the menu ran
 // (same `data-cmd`, same parameters, dispatched by the menu bar's own click handler). 파일 keeps its menu.
 
+/** the commands of the 참조 tab (they leave 검토, which keeps 찾기 · 이력 · 매크로 · 환경 설정) */
+const REFS = /^ext:ieum-(?:toc|index|bib)-|^insert:(?:footnote|endnote|endnote-shape|caption-.*)$/
 const TABS = [
   { id: 'home', ko: '홈', en: 'Home' },
-  { id: 'insert', ko: '삽입', en: 'Insert', menus: ['insert'] },
+  { id: 'insert', ko: '삽입', en: 'Insert', menus: ['insert'], skip: REFS },
   { id: 'format', ko: '서식', en: 'Format', menus: ['format'] },
   { id: 'page', ko: '레이아웃', en: 'Layout', menus: ['page'] },
+  // 참조 as in Word: 차례, 색인, 참고문헌 (이음오피스 adds them to 도구) with 각주 · 미주 · 캡션 (from 입력)
+  { id: 'refs', ko: '참조', en: 'References', menus: ['tool', 'insert'], take: REFS },
   { id: 'table', ko: '표', en: 'Table', menus: ['table'] },
-  { id: 'review', ko: '검토', en: 'Review', menus: ['edit', 'tool'] },
+  { id: 'review', ko: '검토', en: 'Review', menus: ['edit', 'tool'], skip: REFS },
   { id: 'view', ko: '보기', en: 'View', menus: ['view'] },
 ]
 const QUICK = [
@@ -58,6 +62,21 @@ const ICONS = {
   'edit:compare-documents': '<rect x="2" y="4" width="8" height="16" rx="1"/><rect x="14" y="4" width="8" height="16" rx="1"/><path d="M10 12h4"/>', 'edit:document-history': '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l4 2"/>',
   'edit:find-again': '<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3M11 8v6M8 11h6"/>', 'edit:goto': '<path d="M5 12h14M13 6l6 6-6 6"/>',
   'tool:options': '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/>',
+  'ext:ieum-toc-create': L([4, 20, 5], [7, 20, 10], [7, 20, 15], [4, 20, 20]) + '<path d="M4 10h.01M4 15h.01"/>',
+  'ext:ieum-toc-refresh': L([4, 13, 5], [4, 13, 10], [4, 11, 15]) + '<path d="M21 14a5 5 0 1 1-1.5-3.6L21 12"/><path d="M21 9v3h-3"/>',
+  'ext:ieum-index-mark': '<path d="M4 4h10l6 6v10H4z"/><path d="M14 4v6h6"/>' + T('가', 'font-size="8" y="18"'),
+  'ext:ieum-index-create': L([4, 20, 5], [4, 20, 10], [4, 20, 15], [4, 20, 20]) + T('ㄱ', 'font-size="7" x="20" y="9"'),
+  'ext:ieum-index-refresh': L([4, 13, 5], [4, 13, 10], [4, 11, 15]) + '<path d="M21 14a5 5 0 1 1-1.5-3.6L21 12"/><path d="M21 9v3h-3"/>',
+  'insert:footnote': '<rect x="4" y="2" width="16" height="20" rx="2"/><path d="M8 17h8M8 7h8"/>' + T('1', 'font-size="7" x="17" y="13"'),
+  'insert:endnote': '<rect x="4" y="2" width="16" height="20" rx="2"/><path d="M8 7h8M8 11h8M8 18h5"/>',
+  'insert:endnote-shape': '<rect x="4" y="2" width="16" height="20" rx="2"/><path d="M8 18h5"/><circle cx="16" cy="9" r="2.5"/>',
+  'insert:comment': '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+  'insert:textbox': '<rect x="3" y="5" width="18" height="14" rx="1"/>' + T('T', 'font-size="11" y="16"'),
+  'ieum:insert-date': '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
+  'ieum:hanja': T('漢', 'font-size="15"'),
+  'ieum:find-backward': '<circle cx="13" cy="11" r="7"/><path d="m3 21 4.3-4.3M10 11h6"/>',
+  'ieum:table-auto-fill': '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 3v18M13 13l3 3 3-3"/>',
+  'ieum:table-transpose': '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="m8 15 8-8M8 9V7h2M16 15v2h-2"/>',
   'view:zoom-dialog': '<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3M8 11h6M11 8v6"/>', 'view:zoom-fit-page': '<rect x="5" y="2" width="14" height="20" rx="2"/><path d="M9 8h6M9 12h6"/>',
   'view:zoom-fit-width': '<path d="M3 12h18M7 8l-4 4 4 4M17 8l4 4-4 4"/>', 'view:border-transparent': '<rect x="3" y="3" width="18" height="18" rx="2" stroke-dasharray="3 3"/>', 'view:toggle-clip': '<path d="M6 2v14a2 2 0 0 0 2 2h14M18 22V8a2 2 0 0 0-2-2H2"/>',
 }
@@ -66,6 +85,13 @@ const BUNDLES = [
   { match: /^view:zoom-\d+$/, ko: '배율', en: 'Zoom', icon: ICONS['view:zoom-dialog'] },
   { match: /^insert:caption-/, ko: '캡션', en: 'Caption', icon: '<rect x="3" y="3" width="18" height="12" rx="1"/><path d="M6 19h12"/>' },
 ]
+// items an extension names "참고문헌 › 인용 넣기" share one button with a pop-up (참고문헌 ▾, 매크로 ▾, 작업창 ▾)
+const PREFIX_ICONS = {
+  참고문헌: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5z"/><path d="M8 7h8M8 11h6"/>',
+  매크로: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3" fill="currentColor"/>',
+  작업창: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/>',
+}
+const prefixOf = (item) => /^(.+?)\s*›\s*/.exec(item.querySelector('.md-label')?.textContent?.trim() ?? '')?.[1]
 const KEY = 'alleditor.hwpRibbonTab'
 const FOLD_KEY = 'alleditor.hwpRibbonFolded'
 const ko = () => !/^en/i.test(document.documentElement.lang || navigator.language || 'ko')
@@ -146,12 +172,21 @@ function subButton(title, glyph, items, openSub) {
 }
 
 /** groups of a drop-down: its items split at the separators; a sub-menu becomes one button with a pop-up */
-function groupsOf(dropdown, openSub) {
+function groupsOf(dropdown, openSub, def = {}) {
   const groups = [[]]
   const bundled = new Map()
+  const wanted = (cmd) => (!def.take || def.take.test(cmd)) && !(def.skip && def.skip.test(cmd))
   for (const child of dropdown.children) {
     if (child.classList.contains('md-sep')) { if (groups[groups.length - 1].length) groups.push([]); continue }
     if (child.classList.contains('md-item') && child.dataset.cmd) {
+      if (!wanted(child.dataset.cmd)) continue
+      const pre = prefixOf(child)
+      if (pre) {
+        const k = 'prefix:' + pre
+        if (!bundled.has(k)) { bundled.set(k, []); groups[groups.length - 1].push(subButton(pre, PREFIX_ICONS[pre] ?? '<path d="M4 6h16M4 12h16M4 18h10"/>', bundled.get(k), openSub)) }
+        bundled.get(k).push(child)
+        continue
+      }
       const bundle = BUNDLES.find((x) => x.match.test(child.dataset.cmd))
       if (bundle) {
         if (!bundled.has(bundle)) { bundled.set(bundle, []); groups[groups.length - 1].push(subButton(ko() ? bundle.ko : bundle.en, bundle.icon, bundled.get(bundle), openSub)) }
@@ -160,7 +195,7 @@ function groupsOf(dropdown, openSub) {
       }
       groups[groups.length - 1].push(itemButton(child))
     } else if (child.classList.contains('md-sub') && !child.hasAttribute('data-recent')) {
-      const items = [...child.querySelectorAll('.md-item[data-cmd]')]
+      const items = [...child.querySelectorAll('.md-item[data-cmd]')].filter((it) => wanted(it.dataset.cmd))
       if (!items.length) continue
       const title = child.querySelector(':scope > .md-label')?.textContent?.trim() || items[0].textContent.trim()
       const bundle = BUNDLES.find((x) => items.some((it) => x.match.test(it.dataset.cmd)))
@@ -216,7 +251,11 @@ export function installAllEditorRibbon(bar, updateStates) {
     closePop()
     pop = document.createElement('div')
     pop.className = 'ae-sub-pop'
-    for (const it of items) { const c = it.cloneNode(true); c.classList.remove('disabled'); pop.append(c) }
+    for (const it of items) {
+      const c = it.cloneNode(true); c.classList.remove('disabled')
+      const lab = c.querySelector('.md-label'); if (lab) lab.textContent = lab.textContent.replace(/^.+?›\s*/, '')
+      pop.append(c)
+    }
     bar.append(pop) // inside the menu bar: its click handler runs the command
     updateStates(pop)
     const r = btn.getBoundingClientRect()
@@ -256,7 +295,7 @@ export function installAllEditorRibbon(bar, updateStates) {
     for (const m of def.menus) {
       const dd = bar.querySelector(`.menu-item[data-menu="${m}"] > .menu-dropdown`)
       if (!dd) continue
-      for (const g of groupsOf(dd, openSub)) {
+      for (const g of groupsOf(dd, openSub, def)) {
         const grp = document.createElement('div')
         grp.className = 'ae-grp'
         grp.append(...g)
@@ -301,6 +340,10 @@ export function installAllEditorRibbon(bar, updateStates) {
   // enabled states follow the caret / selection: refresh while the ribbon is on screen, and after every command
   bar.addEventListener('click', () => setTimeout(refresh, 60))
   setInterval(() => { if (!document.hidden) refresh() }, 1200)
+  // 이음오피스's extensions add their items (차례, 색인, 참고문헌, 매크로, 작업창) after the ribbon is built
+  let again = 0
+  const rebuild = () => { clearTimeout(again); again = setTimeout(() => { if (current !== 'home' && !pop) show(current) }, 250) }
+  for (const dd of bar.querySelectorAll('.menu-item > .menu-dropdown')) new MutationObserver(rebuild).observe(dd, { childList: true, subtree: true })
   let saved = 'home'
   try { saved = localStorage.getItem(KEY) || 'home' } catch {}
   show(TABS.some((t) => t.id === saved) ? saved : 'home')

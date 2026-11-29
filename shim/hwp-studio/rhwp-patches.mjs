@@ -319,7 +319,7 @@ const PATCHES = {
     find: "  private _isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||\n    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);",
     replace:
       "  private _isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||\n    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);\n" +
-      '  /** [AllEditor] the text of the current iOS input run (in the body), for the undo history */\n' +
+      '  /** [AllEditor] the text of the current iOS input run (body, 머리말·꼬리말 or 각주), for the undo history */\n' +
       "  private _aeIosRunText = '';\n" +
       '  /** [AllEditor] ends the current iOS input run: the next keystroke starts a new one at the caret. The run went\n' +
       '   *  into the document without the undo history (replaceTextAtRaw), so 되돌리기 could not take it back: it is\n' +
@@ -328,8 +328,17 @@ const PATCHES = {
       '    if (!this._isIOS) return;\n' +
       '    const aeAnchor = this._iosAnchor, aeText = this._aeIosRunText;\n' +
       "    this._aeIosRunText = '';\n" +
-      '    if (aeAnchor && aeText && this._iosLength > 0 && !this.cursor.isInHeaderFooter?.() && !this.cursor.isInFootnote?.()) {\n' +
-      '      try { this.history.recordWithoutExecute(new InsertTextCommand(aeAnchor, aeText), this.wasm); } catch { /* not recorded */ }\n' +
+      '    if (aeAnchor && aeText && this._iosLength > 0) {\n' +
+      '      try {\n' +
+      '        // 머리말·꼬리말 and 각주 as the IME path records a finished composition there (input-handler-text.ts)\n' +
+      '        if (this.cursor.isInHeaderFooter?.()) {\n' +
+      "          const target = { sectionIdx: this.cursor.hfSectionIdx, isHeader: this.cursor.headerFooterMode === 'header', applyTo: this.cursor.hfApplyTo, previewPage: this.cursor.hfPreviewPage };\n" +
+      "          this.executeOperation({ kind: 'record', command: new InsertTextInHeaderFooterCommand(target, this.cursor.hfParaIdx, aeAnchor.charOffset, aeText) });\n" +
+      '        } else if (this.cursor.isInFootnote?.()) {\n' +
+      '          const target = { sectionIdx: this.cursor.fnSectionIdx, paraIdx: this.cursor.fnParaIdx, controlIdx: this.cursor.fnControlIdx, footnoteIndex: this.cursor.fnFootnoteIndex, pageNum: this.cursor.fnPageNum };\n' +
+      "          this.executeOperation({ kind: 'record', command: new InsertTextInFootnoteCommand(target, this.cursor.fnInnerParaIdx, aeAnchor.charOffset, aeText) });\n" +
+      '        } else this.history.recordWithoutExecute(new InsertTextCommand(aeAnchor, aeText), this.wasm);\n' +
+      '      } catch { /* not recorded */ }\n' +
       '    }\n' +
       '    this._iosAnchor = null;\n' +
       '    this._iosLength = 0;\n' +
@@ -342,7 +351,7 @@ const PATCHES = {
   'studio-ios-undo-import': {
     file: /[\\/]rhwp-studio[\\/]src[\\/]engine[\\/]input-handler\.ts$/,
     find: "import { DeleteSelectionCommand, ApplyCharFormatCommand,",
-    replace: "import { InsertTextCommand, DeleteSelectionCommand, ApplyCharFormatCommand,",
+    replace: "import { InsertTextCommand, InsertTextInHeaderFooterCommand, InsertTextInFootnoteCommand, DeleteSelectionCommand, ApplyCharFormatCommand,",
   },
   'studio-ios-undo-run-text': {
     file: /[\\/]rhwp-studio[\\/]src[\\/]engine[\\/]input-handler-text\.ts$/,
