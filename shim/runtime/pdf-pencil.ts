@@ -11,6 +11,9 @@ import { note } from './diag'
 //    color of its selection bar); anywhere else (a scanned page) the stroke is a wide see-through marker line
 // iOS reports a Pencil touch as Touch.touchType === 'stylus' and a pointer event as pointerType 'pen'.
 
+const LASSO_SVG = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="3 2.4"><path d="M12 4c5 0 9 2.4 9 5.5S17 15 12 15 3 12.6 3 9.5 7 4 12 4z"/><path stroke-dasharray="none" d="M7 14.5c-1.5 1-2 2.6-1 3.8s3 .8 3-1"/></svg>'
+const HL_PEN_SVG = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/></svg>'
+const UL_SVG = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4v6a6 6 0 0 0 12 0V4"/><path d="M4 20h16"/></svg>'
 const ADDPAGE_SVG = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M12 11v6M9 14h6"/></svg>'
 const KO = () => { try { return (JSON.parse(localStorage.getItem('alleditor.settings') || '{}').language ?? 'ko') !== 'en' } catch { return true } }
 const INK_TIPS = ['자유 그리기', 'Draw']
@@ -68,6 +71,14 @@ html:not([data-device='phone']) #ae-pen,html:not([data-device='phone']) #ae-hl,h
   background:var(--chrome-bg,var(--surface,#fff));color:inherit;border:1px solid rgba(128,128,128,.3);box-shadow:0 8px 28px rgba(0,0,0,.2);font-size:14px}
 .ae-pick-ask button{padding:7px 14px;border-radius:8px;border:1px solid rgba(128,128,128,.35);background:none;color:inherit;font-size:14px}
 .ae-pick-ask button.yes{background:#ff3b30;border-color:#ff3b30;color:#fff;font-weight:600}
+.ae-lasso-line{position:fixed;inset:0;z-index:1450;pointer-events:none;width:100vw;height:100vh}
+.ae-lasso-box{position:fixed;z-index:1460;border:2px dashed #0a84ff;border-radius:6px;background:rgba(10,132,255,.06);touch-action:none;cursor:move}
+.ae-palette{position:fixed;z-index:10003;display:flex;gap:6px;align-items:center;padding:8px;border-radius:16px;
+  background:var(--chrome-bg,var(--surface,#fff));color:inherit;border:1px solid rgba(128,128,128,.3);box-shadow:0 10px 32px rgba(0,0,0,.22)}
+.ae-palette button{width:40px;height:40px;border-radius:12px;border:1px solid transparent;background:none;color:inherit;display:flex;align-items:center;justify-content:center;padding:0}
+.ae-palette button.on{background:rgba(10,132,255,.14);border-color:rgba(10,132,255,.4)}
+.ae-palette .dot{width:22px;height:22px;border-radius:11px;border:1px solid rgba(0,0,0,.15)}
+.ae-palette .sep{width:1px;height:28px;background:rgba(128,128,128,.3)}
 .ae-pop-sep{height:1px;margin:4px 6px;background:rgba(128,128,128,.3)}
 html.ae-erasing .pdf-scroll{cursor:cell}
 html.ae-erasing .pdf-scroll .textLayer{pointer-events:none}
@@ -261,11 +272,54 @@ function setEraser(on: boolean) {
   document.documentElement.classList.toggle('ae-erasing', on)
   if (!on) (window as any).__aeClearPick?.() // marks picked and not removed are let go
   if (on && inkArmed()) setInk(false)
+  if (on && lassoOn) setLasso(false)
   eraserButton?.classList.toggle('on', on)
 }
 
+// ---- 올가미: a loop drawn with the Pencil (or a finger) picks the marks inside it; the box around them moves them, and
+// 지우기 removes them, each in one undo step (App.tsx __aeLassoSelect / __aeLassoMove) ----
+let lassoOn = false
+let lassoButton: HTMLElement | null = null
+function setLasso(on: boolean) {
+  lassoOn = on
+  document.documentElement.classList.toggle('ae-lassoing', on)
+  if (on) { if (eraserOn) setEraser(false); if (inkArmed()) setInk(false) }
+  else (window as any).__aeLassoClear?.()
+  lassoButton?.classList.toggle('active', on)
+}
+
+// ---- the stroke kept: a light smoothing of the Pencil's points (DrawLayer.tsx aeFinish) ----
+;(window as any).__aeSmooth = (path: number[]): number[] => {
+  if (path.length < 8) return path
+  const n = path.length / 2, out: number[] = [path[0]!, path[1]!]
+  for (let i = 1; i < n - 1; i++) {
+    out.push((path[2 * i - 2]! + 2 * path[2 * i]! + path[2 * i + 2]!) / 4, (path[2 * i - 1]! + 2 * path[2 * i + 1]! + path[2 * i + 3]!) / 4)
+  }
+  out.push(path[2 * n - 2]!, path[2 * n - 1]!)
+  return out
+}
+// ---- pressure: a stroke pressed harder comes out thicker (its mean pressure; a PDF ink stroke has one width) ----
+let pressures: number[] = []
+const pressureOn = () => { try { return localStorage.getItem('alleditor.pressure') !== '0' } catch { return true } }
+;(window as any).__aePenScale = () => {
+  if (!pressureOn() || !pressures.length) return 1
+  const avg = pressures.reduce((a, b) => a + b, 0) / pressures.length
+  return Math.max(0.6, Math.min(1.6, 0.5 + avg))
+}
+const takePressure = (e: PointerEvent) => {
+  if (e.pointerType !== 'pen') return
+  if (e.type === 'pointerdown') pressures = []
+  if (e.type === 'pointerup' || e.type === 'pointercancel') return
+  const evs = (e as any).getCoalescedEvents?.() ?? []
+  for (const q of evs.length ? evs : [e]) if (q.pressure > 0) pressures.push(q.pressure)
+  if (pressures.length > 400) pressures.splice(0, pressures.length - 400)
+}
+for (const type of ['pointerdown', 'pointermove'] as const) window.addEventListener(type, takePressure, true)
+
 export function installPdfPencil() {
-  let pencilSeen = false
+  // a Pencil used once on this iPad: every tab knows it (before, each new tab let a palm draw until the Pencil touched)
+  let pencilSeen = (() => { try { return localStorage.getItem('alleditor.pencilSeen') === '1' } catch { return false } })()
+  if (pencilSeen) document.documentElement.classList.add('ae-pencil')
   let penPointer: number | null = null
 
   // eraser on: the Pencil or a finger rubbed over the page picks every mark it touches (pen strokes, lines, boxes, text
@@ -398,12 +452,17 @@ export function installPdfPencil() {
   }
   let strokes = 0, stroke: { n: number; sum: number; max: number; gap: number; last: number; renders: number } | null = null
   // a page bitmap replaced (PdfPage.tsx swaps the canvas in when a render finishes): counted while a stroke is drawn
-  let pageRenders = 0
-  new MutationObserver((ms) => { for (const m of ms) if ((m.target as Element).classList?.contains('pdf-page-content') && m.addedNodes.length) pageRenders++ })
-    .observe(document.documentElement, { subtree: true, childList: true })
+  let pageRenders = 0, watching = 0
+  const renderWatch = new MutationObserver((ms) => { for (const m of ms) if ((m.target as Element).classList?.contains('pdf-page-content') && m.addedNodes.length) pageRenders++ })
+  // watched only around a measured stroke of a big PDF
+  const watchRenders = (on: boolean) => {
+    if (on) { if (watching++ === 0) { const sc = document.querySelector('.pdf-scroll'); if (sc) renderWatch.observe(sc, { subtree: true, childList: true }) } }
+    else if (--watching <= 0) { watching = 0; renderWatch.disconnect() }
+  }
   const frameWatch = () => { if (!stroke) return; const now = performance.now(); stroke.gap = Math.max(stroke.gap, now - stroke.last); stroke.last = now; requestAnimationFrame(frameWatch) }
   window.addEventListener('pointerdown', (e) => {
     if (e.pointerType !== 'pen' || !inkArmed() || !bigDoc() || strokes >= 12) return
+    watchRenders(true)
     stroke = { n: 0, sum: 0, max: 0, gap: 0, last: performance.now(), renders: pageRenders }; requestAnimationFrame(frameWatch)
   }, true)
   window.addEventListener('pointermove', (e) => {
@@ -414,11 +473,12 @@ export function installPdfPencil() {
   window.addEventListener('pointerup', () => {
     if (!stroke) return
     const s = stroke; stroke = null; strokes++
-    if (!s.n) return
+    if (!s.n) { watchRenders(false); return }
     // the stroke is added to the document on lifting (one render of the editor): how long until the next frame
     const t0 = performance.now(), during = pageRenders - s.renders
     requestAnimationFrame(() => setTimeout(() => {
       const commit = Math.round(performance.now() - t0)
+      setTimeout(() => watchRenders(false), 1000)
       setTimeout(() => note(`펜 획: 이벤트 ${s.n}개, 지연 평균 ${Math.round(s.sum / s.n)} ms · 최대 ${Math.round(s.max)} ms, 화면 멈춤 최대 ${Math.round(s.gap)} ms, 획 끝 처리 ${commit} ms, 페이지 다시 그림 ${during}회 (+1초 ${pageRenders - s.renders - during}회)`), 1000)
     }, 0))
   }, true)
@@ -429,10 +489,11 @@ export function installPdfPencil() {
     const b = document.createElement('button')
     b.id = 'ae-pen'; b.type = 'button'; b.innerHTML = PEN_SVG; b.hidden = true
     // the pen: from the highlighter it switches to the pen (the tool stays armed)
-    const penClick = () => { if (eraserOn) setEraser(false); if (hlOn) { setHighlighter(false); if (!inkArmed()) setInk(true) } else setInk(!inkArmed()) }
+    const penClick = () => { if (lassoOn) setLasso(false); if (eraserOn) setEraser(false); if (hlOn) { setHighlighter(false); if (!inkArmed()) setInk(true) } else setInk(!inkArmed()) }
     const markClick = (kind: Mark) => {
       if (hlOn && hlKind === kind && inkArmed()) { setHighlighter(false); setInk(false); return }
       if (eraserOn) setEraser(false)
+      if (lassoOn) setLasso(false)
       setHighlighter(true, kind); setInk(true)
     }
     const hlClick = () => markClick('highlight')
@@ -497,7 +558,7 @@ export function installPdfPencil() {
       pop.style.left = `${Math.max(8, Math.min(r.left - 60, innerWidth - pop.offsetWidth - 8))}px`
       pop.style.top = `${r.bottom + 4}px`
     }
-    const toPen = () => { if (eraserOn) setEraser(false); if (hlOn) setHighlighter(false); if (!inkArmed()) setInk(true) }
+    const toPen = () => { if (lassoOn) setLasso(false); if (eraserOn) setEraser(false); if (hlOn) setHighlighter(false); if (!inkArmed()) setInk(true) }
     const penMenu = (caret: HTMLElement) => showPop(caret, (p) => {
       const cur = (() => { try { return g.__aeDrawColor?.() } catch { return null } })()
       for (const c of (g.__aeDrawColors ?? []) as Array<{ name: string; rgb: [number, number, number] }>) {
@@ -512,6 +573,10 @@ export function installPdfPencil() {
           toPen()
         }))
       }
+      const sep2 = document.createElement('div'); sep2.className = 'ae-pop-sep'; p.append(sep2)
+      p.append(item(KO() ? '필압 굵기 (세게 누르면 굵게)' : 'Pressure width', `<span class="ae-pop-line" style="justify-content:center">${pressureOn() ? '✓' : ''}</span>`, pressureOn(), () => {
+        try { localStorage.setItem('alleditor.pressure', pressureOn() ? '0' : '1') } catch {}
+      }))
     })
     const eraserMenu = (caret: HTMLElement) => showPop(caret, (p) => {
       for (const [r, ko, en] of SIZES) {
@@ -552,7 +617,9 @@ export function installPdfPencil() {
           eraWrap = split('ae-rb-eraser-wrap', ribbonButton('ae-rb-eraser', ERASER_SVG, '지우개', 'Eraser', () => setEraser(!eraserOn)), ['지우개 크기', 'Eraser size'], eraserMenu)
           penWrap.after(eraWrap)
         }
-        if (!eraWrap.nextElementSibling?.classList.contains('ae-rb-addpage')) eraWrap.after(ribbonButton('ae-rb-addpage', ADDPAGE_SVG, '페이지 추가', 'Add page', addPage))
+        if (!eraWrap.nextElementSibling?.classList.contains('ae-rb-lasso')) eraWrap.after(lassoButton = ribbonButton('ae-rb-lasso', LASSO_SVG, '올가미', 'Lasso', () => setLasso(!lassoOn)))
+        if (!eraWrap.nextElementSibling!.nextElementSibling?.classList.contains('ae-rb-addpage')) eraWrap.nextElementSibling!.after(ribbonButton('ae-rb-addpage', ADDPAGE_SVG, '페이지 추가', 'Add page', addPage))
+        eraWrap.nextElementSibling!.classList.toggle('active', lassoOn)
         const armed = inkArmed()
         penWrap.querySelector('.ae-rb-pen')!.classList.toggle('active', armed && !hlOn)
         const bar = penWrap.querySelector<HTMLElement>('.rb-color-bar')
@@ -593,6 +660,7 @@ export function installPdfPencil() {
       b.setAttribute('aria-pressed', String(on))
       er.hidden = !hasDoc
       if (on && eraserOn && !erasing) setEraser(false) // arming the pen ends the eraser
+      if (on && lassoOn) setLasso(false)
       er.classList.toggle('on', eraserOn)
       er.setAttribute('aria-label', eraserOn ? (ko ? '지우개 끄기' : 'Eraser off') : (ko ? '지우개 (선을 문질러 지우기)' : 'Eraser (rub out strokes)'))
       er.setAttribute('aria-pressed', String(eraserOn))
@@ -617,15 +685,27 @@ export function installPdfPencil() {
   }
 
   // Pencil on the page: no scrolling under the pen
+  // and no scrolling by the palm resting on the page while writing: from the Pencil's touch until a moment after it
+  // lifts, other touches on the page do nothing (a finger scrolls again right after)
+  let stylusDown = 0, stylusUp = 0
+  const writing = () => inkArmed() || eraserOn || lassoOn
+  const isStylus = (t: Touch) => (t as Touch & { touchType?: string }).touchType === 'stylus'
   document.addEventListener('touchstart', (e) => {
-    const stylus = [...e.changedTouches].some((t) => (t as Touch & { touchType?: string }).touchType === 'stylus')
+    const stylus = [...e.changedTouches].some(isStylus)
     if (stylus) {
-      if (!pencilSeen) { pencilSeen = true; document.documentElement.classList.add('ae-pencil') }
+      stylusDown++
+      if (!pencilSeen) { pencilSeen = true; document.documentElement.classList.add('ae-pencil'); try { localStorage.setItem('alleditor.pencilSeen', '1') } catch {} }
       if (drawLayer(e.target) || onPage(e.target)) e.preventDefault()
     } else if (!pencilSeen && drawLayer(e.target)) {
       e.preventDefault() // no Pencil yet: a finger draws, so it must not scroll
+    } else if (pencilSeen && writing() && onPage(e.target) && (stylusDown > 0 || Date.now() - stylusUp < 300)) {
+      e.preventDefault() // the palm
     }
   }, { capture: true, passive: false })
+  document.addEventListener('touchmove', (e) => { if (stylusDown > 0 && writing() && onPage(e.target)) e.preventDefault() }, { capture: true, passive: false })
+  const stylusEnd = (e: TouchEvent) => { const n = [...e.changedTouches].filter(isStylus).length; if (n) { stylusDown = Math.max(0, stylusDown - n); stylusUp = Date.now() } }
+  document.addEventListener('touchend', stylusEnd, true)
+  document.addEventListener('touchcancel', stylusEnd, true)
 
   // the Pencil touching a page while no tool is armed arms the ink tool, and the stroke it started is kept: its
   // points wait until the drawing layer is on screen, then go to it (the rest of the stroke reaches it directly)
@@ -654,7 +734,7 @@ export function installPdfPencil() {
       else if (e.type === 'pointerup' || e.type === 'pointercancel') pending.up = e
       return
     }
-    if (eraserOn || e.type !== 'pointerdown' || drawLayer(e.target) || !onPage(e.target) || document.querySelector('.pdf-draw-active')) return
+    if (eraserOn || lassoOn || e.type !== 'pointerdown' || drawLayer(e.target) || !onPage(e.target) || document.querySelector('.pdf-draw-active')) return
     e.stopPropagation(); e.preventDefault()
     pending = { id: e.pointerId, points: [e], up: null }
     setInk(true)
@@ -679,6 +759,166 @@ export function installPdfPencil() {
   }
   for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'] as const) window.addEventListener(type, gate, true)
 
+  // ---- 올가미 ----
+  {
+    const g = window as any
+    let line: SVGSVGElement | null = null, poly: SVGPolylineElement | null = null, pts: Array<[number, number]> = []
+    let drawing: number | null = null
+    let sel: { origIdx: number; items: any[]; rect: { left: number; top: number; width: number; height: number } } | null = null
+    let boxEl: HTMLElement | null = null, menu: HTMLElement | null = null
+    const clear = () => { sel = null; boxEl?.remove(); boxEl = null; menu?.remove(); menu = null; line?.remove(); line = null; poly = null; pts = [] }
+    g.__aeLassoClear = clear
+    const showSel = () => {
+      if (!sel) return
+      const r = sel.rect, pad = 6
+      boxEl = document.createElement('div'); boxEl.className = 'ae-lasso-box'
+      Object.assign(boxEl.style, { left: `${r.left - pad}px`, top: `${r.top - pad}px`, width: `${r.width + pad * 2}px`, height: `${r.height + pad * 2}px` })
+      document.body.append(boxEl)
+      // dragging the box moves what it holds
+      let from: [number, number] | null = null, id = -1
+      boxEl.addEventListener('pointerdown', (e) => { e.stopPropagation(); e.preventDefault(); from = [e.clientX, e.clientY]; id = e.pointerId; try { boxEl!.setPointerCapture(e.pointerId) } catch {} ; menu?.remove(); menu = null })
+      boxEl.addEventListener('pointermove', (e) => { if (!from || e.pointerId !== id) return; e.stopPropagation(); boxEl!.style.transform = `translate(${e.clientX - from[0]}px, ${e.clientY - from[1]}px)` })
+      const end = (e: PointerEvent) => {
+        if (!from || e.pointerId !== id) return
+        e.stopPropagation()
+        const dx = e.clientX - from[0], dy = e.clientY - from[1]
+        from = null
+        if (Math.hypot(dx, dy) > 3 && sel) { g.__aeLassoMove?.(sel, dx, dy); lastPen = Date.now(); clear(); if (!bigDoc()) saveSoon() }
+        else { boxEl!.style.transform = ''; showMenu() }
+      }
+      boxEl.addEventListener('pointerup', end)
+      boxEl.addEventListener('pointercancel', end)
+      showMenu()
+    }
+    const showMenu = () => {
+      if (!sel || !boxEl) return
+      menu?.remove()
+      const ko = KO()
+      menu = document.createElement('div'); menu.className = 'ae-pick-ask'
+      const label = document.createElement('span'); label.textContent = ko ? `${sel.items.length}개 선택 · 상자를 끌면 옮깁니다` : `${sel.items.length} selected · drag the box to move`
+      const no = document.createElement('button'); no.type = 'button'; no.textContent = ko ? '취소' : 'Cancel'
+      const del = document.createElement('button'); del.type = 'button'; del.className = 'yes'; del.textContent = ko ? '지우기' : 'Delete'
+      for (const bt of [no, del]) bt.addEventListener('pointerdown', (e) => e.stopPropagation(), true)
+      no.onclick = clear
+      del.onclick = () => { const n = g.__aeDeleteItems?.(sel!.items.filter((it: any) => it.drawingId || it.markupId || it.annot)); clear(); if (n && !bigDoc()) saveSoon() }
+      menu.append(label, no, del)
+      document.body.append(menu)
+      const b = boxEl.getBoundingClientRect()
+      menu.style.left = `${Math.max(8, Math.min(b.left + b.width / 2 - menu.offsetWidth / 2, innerWidth - menu.offsetWidth - 8))}px`
+      menu.style.top = `${b.bottom + 8 + menu.offsetHeight > innerHeight - 8 ? Math.max(8, b.top - menu.offsetHeight - 8) : b.bottom + 8}px`
+    }
+    const onPdf = (t: EventTarget | null) => t instanceof Element && !!t.closest('.pdf-scroll') && !t.closest('.ae-lasso-box, .ae-pick-ask')
+    const lasso = (e: PointerEvent) => {
+      if (!lassoOn) return
+      if (e.type === 'pointerdown') {
+        if (!onPdf(e.target) || (e.pointerType === 'touch' && pencilSeen)) return
+        clear(); drawing = e.pointerId; pts = [[e.clientX, e.clientY]]
+        line = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); line.setAttribute('class', 'ae-lasso-line')
+        poly = document.createElementNS('http://www.w3.org/2000/svg', 'polyline')
+        poly.setAttribute('fill', 'rgba(10,132,255,.06)'); poly.setAttribute('stroke', '#0a84ff'); poly.setAttribute('stroke-width', '1.5'); poly.setAttribute('stroke-dasharray', '5 4')
+        line.append(poly); document.body.append(line)
+      } else if (e.pointerId !== drawing) return
+      e.stopPropagation(); e.preventDefault()
+      if (e.type === 'pointermove') {
+        const evs = (e as any).getCoalescedEvents?.() ?? []
+        for (const q of evs.length ? evs : [e]) pts.push([q.clientX, q.clientY])
+        poly?.setAttribute('points', pts.map((q) => q.join(',')).join(' '))
+        return
+      }
+      if (e.type === 'pointerup' || e.type === 'pointercancel') {
+        drawing = null
+        const loop = pts.slice()
+        line?.remove(); line = null; poly = null
+        if (loop.length < 4) return
+        void Promise.resolve(g.__aeLassoSelect?.(loop)).then((r: any) => { if (r && lassoOn) { sel = r; showSel() } else if (lassoOn) markToastLasso() })
+      }
+    }
+    const markToastLasso = () => {
+      const t = document.createElement('div'); t.className = 'ae-mark-toast'
+      t.textContent = KO() ? '둘러싼 곳에 고를 것이 없습니다' : 'Nothing inside the loop'
+      document.body.append(t); setTimeout(() => t.remove(), 1600)
+    }
+    for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'] as const) window.addEventListener(type, lasso, true)
+    addEventListener('scroll', () => { if (sel && !drawing) clear() }, true)
+  }
+
+  // ---- two fingers tapped: undo; three: redo (as in Notes and other writing apps) ----
+  {
+    let start: { n: number; t: number; pts: Map<number, [number, number]>; moved: boolean } | null = null
+    const undoRedo = (redo: boolean) => {
+      const b = [...document.querySelectorAll<HTMLButtonElement>('button.qa-btn')].find((x) => {
+        const l = x.getAttribute('aria-label') ?? ''
+        return redo ? /⇧⌘Z|Shift\+Ctrl\+Z|Ctrl\+Y|다시 실행|Redo/i.test(l) : /(⌘Z|Ctrl\+Z)\)?$/.test(l) && !/⇧|Shift|다시|Redo/i.test(l)
+      })
+      if (b && !b.disabled) { b.click(); const t = document.createElement('div'); t.className = 'ae-mark-toast'; t.textContent = redo ? (KO() ? '다시 실행' : 'Redo') : (KO() ? '실행 취소' : 'Undo'); document.body.append(t); setTimeout(() => t.remove(), 900) }
+    }
+    document.addEventListener('touchstart', (e) => {
+      if (!(e.target instanceof Element) || !e.target.closest('.pdf-scroll') || [...e.touches].some((t) => (t as any).touchType === 'stylus')) { start = null; return }
+      if (!start || e.touches.length === 1) start = { n: 0, t: Date.now(), pts: new Map(), moved: false }
+      for (const t of e.changedTouches) start.pts.set(t.identifier, [t.clientX, t.clientY])
+      start.n = Math.max(start.n, e.touches.length)
+    }, true)
+    document.addEventListener('touchmove', (e) => {
+      if (!start) return
+      for (const t of e.changedTouches) { const p = start.pts.get(t.identifier); if (p && Math.hypot(t.clientX - p[0], t.clientY - p[1]) > 12) start.moved = true }
+    }, true)
+    document.addEventListener('touchend', (e) => {
+      if (!start || e.touches.length > 0) return
+      const s = start; start = null
+      if (s.moved || Date.now() - s.t > 350) return
+      if (s.n === 2) undoRedo(false)
+      else if (s.n === 3) undoRedo(true)
+    }, true)
+    document.addEventListener('touchcancel', () => { start = null }, true)
+  }
+
+  // ---- Apple Pencil Pro squeeze (AllEditorDialogs.swift): a palette of the tools at the Pencil ----
+  {
+    const g = window as any
+    let pal: HTMLElement | null = null, lastAt: [number, number] = [innerWidth / 2, innerHeight / 2]
+    window.addEventListener('pointermove', (e) => { if (e.pointerType === 'pen') lastAt = [e.clientX, e.clientY] }, true)
+    window.addEventListener('pointerdown', (e) => { if (pal && !(e.target instanceof Node && pal.contains(e.target))) { pal.remove(); pal = null } }, true)
+    const open = () => {
+      pal?.remove()
+      pal = document.createElement('div'); pal.className = 'ae-palette'
+      const ko = KO()
+      const tool = (svg: string, label: string, on: boolean, run: () => void) => {
+        const b = document.createElement('button'); b.type = 'button'; b.innerHTML = svg; b.title = label; b.setAttribute('aria-label', label)
+        if (on) b.classList.add('on')
+        b.onclick = () => { run(); pal?.remove(); pal = null }
+        return b
+      }
+      const armed = inkArmed()
+      const sep = () => { const x = document.createElement('span'); x.className = 'sep'; return x }
+      pal.append(
+        tool(PEN_SVG, ko ? '펜' : 'Pen', armed && !hlOn && !eraserOn, () => { setLasso(false); if (eraserOn) setEraser(false); if (hlOn) setHighlighter(false); if (!inkArmed()) setInk(true) }),
+        tool(HL_PEN_SVG, ko ? '형광펜' : 'Highlighter', armed && hlOn && hlKind === 'highlight', () => { setLasso(false); if (eraserOn) setEraser(false); setHighlighter(true); setInk(true) }),
+        tool(UL_SVG, ko ? '밑줄' : 'Underline', armed && hlOn && hlKind === 'underline', () => { setLasso(false); if (eraserOn) setEraser(false); setHighlighter(true, 'underline'); setInk(true) }),
+        tool(ERASER_SVG, ko ? '지우개' : 'Eraser', eraserOn, () => { setLasso(false); setEraser(true) }),
+        tool(LASSO_SVG, ko ? '올가미' : 'Lasso', lassoOn, () => setLasso(true)),
+        sep(),
+      )
+      const cur = (() => { try { return g.__aeDrawColor?.() } catch { return null } })()
+      for (const c of (g.__aeDrawColors ?? []) as Array<{ name: string; rgb: [number, number, number] }>) {
+        const same = Array.isArray(cur) && cur.every((v: number, i: number) => Math.abs(v - c.rgb[i]!) < 0.01)
+        const b = tool(`<span class="dot" style="background:rgb(${c.rgb.map((v) => Math.round(v * 255)).join(',')})"></span>`, c.name, same, () => { g.__aeSetDrawColor?.(c.rgb); setLasso(false); if (eraserOn) setEraser(false); if (hlOn) setHighlighter(false); if (!inkArmed()) setInk(true) })
+        pal.append(b)
+      }
+      document.body.append(pal)
+      const [x, y] = lastAt
+      pal.style.left = `${Math.max(8, Math.min(x - pal.offsetWidth / 2, innerWidth - pal.offsetWidth - 8))}px`
+      pal.style.top = `${y - pal.offsetHeight - 24 > 8 ? y - pal.offsetHeight - 24 : Math.min(innerHeight - pal.offsetHeight - 8, y + 24)}px`
+    }
+    let lastSq = 0
+    addEventListener('message', (e) => {
+      if ((e.data as { type?: string } | null)?.type !== 'ae-pencil-squeeze' || !document.querySelector('.pdf-scroll')) return
+      try { const fe = window.frameElement as HTMLElement | null; if (fe && (fe.hidden || fe.offsetParent === null)) return } catch {}
+      if (document.hidden) return
+      const now = Date.now(); if (now - lastSq < 300) return; lastSq = now
+      if (pal) { pal.remove(); pal = null } else open()
+    })
+  }
+
   // Apple Pencil double tap (home.ts passes it on): the eraser, and back to the tool used before it (pen or
   // highlighter), as Notes does
   let beforeEraser: 'pen' | Mark = 'pen'
@@ -690,6 +930,7 @@ export function installPdfPencil() {
     if (document.hidden) return
     // the home page passes the app's window event on as well: one tap, one switch
     const now = Date.now(); if (now - lastTap < 300) return; lastTap = now
+    if (lassoOn) setLasso(false)
     if (eraserOn) {
       setEraser(false)
       if (beforeEraser !== 'pen') setHighlighter(true, beforeEraser)

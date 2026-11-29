@@ -223,6 +223,16 @@ final class AEPencilTap: NSObject, UIPencilInteractionDelegate {
         let js = "(function f(w){try{w.postMessage({type:'ae-pencil-tap',action:'\(action)'},'*')}catch(e){}for(var i=0;i<w.frames.length;i++)f(w.frames[i])})(window)"
         webView?.evaluateJavaScript(js, completionHandler: nil)
     }
+
+    /// Apple Pencil Pro squeeze: the PDF page on screen opens its tool palette at the Pencil (pdf-pencil.ts), unless
+    /// the person set squeeze to do nothing (Settings › Apple Pencil)
+    @available(iOS 17.5, *)
+    func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveSqueeze squeeze: UIPencilInteraction.Squeeze) {
+        guard squeeze.phase == .ended else { return }
+        if UIPencilInteraction.preferredSqueezeAction == .ignore { return }
+        let js = "(function f(w){try{w.postMessage({type:'ae-pencil-squeeze'},'*')}catch(e){}for(var i=0;i<w.frames.length;i++)f(w.frames[i])})(window)"
+        webView?.evaluateJavaScript(js, completionHandler: nil)
+    }
 }
 private let aePencilTap = AEPencilTap()
 
