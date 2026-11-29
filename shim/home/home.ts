@@ -964,6 +964,22 @@ async function boot() {
       vv.addEventListener('resize', back); vv.addEventListener('scroll', back)
     }
   }
+  // the keyboard: the app (tab bar, ribbon, document) keeps to the space above it, so the editors lay themselves out
+  // there and the caret is not hidden under it. Android does this from the viewport's interactive-widget; iOS does
+  // not, so the height follows the visual viewport (the part of the screen the keyboard leaves).
+  {
+    const vv = window.visualViewport
+    if (vv) {
+      const fit = () => {
+        const covered = window.innerHeight - vv.height - vv.offsetTop
+        const on = covered > 80 // a keyboard, not a toolbar's few pixels
+        document.body.classList.toggle('ae-kb', on)
+        if (on) document.documentElement.style.setProperty('--ae-kb-h', `${Math.round(vv.height)}px`)
+        else document.documentElement.style.removeProperty('--ae-kb-h')
+      }
+      vv.addEventListener('resize', fit); addEventListener('resize', fit)
+    }
+  }
   try { await hydrate() } catch (e) { console.warn('[home hydrate]', e) }
   void pruneBackups() // save backups older than 30 days
   setTimeout(() => showGuide(el, lang() === 'ko'), 800) // once, on the first start

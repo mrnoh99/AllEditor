@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="ko"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover,interactive-widget=resizes-content">
 <meta name="color-scheme" content="light dark">
 <title>AllEditor</title>
 <style>
@@ -8,6 +8,8 @@
 @media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#000;--fg:#fff;--card:#1c1c1e;--sep:#38383a;--bar:#1a1a1c}}
 :root[data-theme=dark]{--bg:#000;--fg:#fff;--card:#1c1c1e;--sep:#38383a;--bar:#1a1a1c}
 *{box-sizing:border-box}html,body{height:100%}
+/* the keyboard takes the bottom of the screen: the app keeps to the space above it (home.ts keyboard fit) */
+body.ae-kb{height:var(--ae-kb-h,100%)}
 body{margin:0;background:var(--bg);color:var(--fg);font:17px -apple-system,system-ui,sans-serif;display:flex;flex-direction:column;padding:env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left)}
 button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
 #tabs{display:flex;align-items:center;gap:4px;padding:6px 8px 0;background:var(--bar);overflow-x:auto;white-space:nowrap;scrollbar-width:none;flex:none;border-bottom:1px solid var(--sep)}

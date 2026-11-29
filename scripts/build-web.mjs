@@ -337,7 +337,7 @@ start('${app}', (open) => { ${rt.code} }, ${JSON.stringify(rt.preload ?? PRINT_W
   writeFileSync(idx, readFileSync(idx, 'utf8').replace('<head>', '<head><script src="./runtime.js"></script>').replace(/script-src 'self'( 'wasm-unsafe-eval')?/, "script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'").replace(/connect-src 'self'/, "connect-src 'self' https: wss: blob: data:")
     // iPhone: a tap into small text (the document) zoomed the whole screen in, and only a double tap outside zoomed it
     // back; the page keeps its scale (a pinch zooms the document inside the editor, shim/runtime/pinch.ts)
-    .replace(/<meta name="viewport" content="[^"]*"/, '<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"'))
+    .replace(/<meta name="viewport" content="[^"]*"/, '<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content"'))
 }
 
 // 2b. AllEditor branding: the AI panel / ribbon entry read "AI", not the upstream product name "Genspark".
