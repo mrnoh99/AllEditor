@@ -1,7 +1,22 @@
 // 처음 사용 안내 (shown once, and again from 설정), 개인정보 안내 and 오픈소스 라이선스 in 설정.
 type El = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string) => HTMLElementTagNameMap[K]
 
+import fs, { USER_ROOT, flush } from '../runtime/fs'
+
 const GUIDE_KEY = 'alleditor.guideSeen'
+// the guide shows on the first start after installing only: it is marked seen as soon as it shows (leaving the app
+// with it open does not bring it back) and in the app's own storage as well as the web view's (a file there lasts
+// until the app is deleted)
+const GUIDE_FILE = `${USER_ROOT}/guide-seen`
+const guideSeen = () => {
+  try { if (localStorage.getItem(GUIDE_KEY)) return true } catch {}
+  try { return fs.existsSync(GUIDE_FILE) } catch { return false }
+}
+const markGuideSeen = () => {
+  const now = String(Date.now())
+  try { localStorage.setItem(GUIDE_KEY, now) } catch {}
+  try { if (!fs.existsSync(GUIDE_FILE)) { fs.writeFileSync(GUIDE_FILE, now); void flush() } } catch {}
+}
 const STEPS_KO: Array<[string, string]> = [
   ['AllEditor에 오신 것을 환영합니다', '한글(HWP·HWPX), Word, PowerPoint, Excel, PDF 문서를 iPad에서 열고 고칩니다. Keynote·Pages·Numbers 파일은 편집할 수 있는 형식으로 바꿔 엽니다.'],
   ['문서는 AllEditor 폴더에', '파일 앱 › AllEditor 안에 종류별 폴더(HWPX, Word, PowerPoint, Excel, PDF…)로 저장됩니다. 위치는 설정 › 문서 저장 위치에서 iCloud 또는 iPad로 바꿀 수 있습니다.'],
@@ -18,14 +33,15 @@ const STEPS_EN: Array<[string, string]> = [
 ]
 
 export function showGuide(el: El, ko: boolean, force = false) {
-  try { if (!force && localStorage.getItem(GUIDE_KEY)) return } catch {}
+  if (!force && guideSeen()) return
+  markGuideSeen()
   const steps = ko ? STEPS_KO : STEPS_EN
   let i = 0
   const back = el('div', 'ae-ask-back'), box = el('div', 'ae-ask')
   const title = el('div', 'ae-ask-title'), body = el('div', 'ae-ask-body'), dots = el('div', 'ae-guide-dots')
   const row = el('div', 'ae-ask-row')
   const skip = el('button', '', ko ? '건너뛰기' : 'Skip'), prev = el('button', '', ko ? '이전' : 'Back'), next = el('button', 'primary')
-  const close = () => { try { localStorage.setItem(GUIDE_KEY, String(Date.now())) } catch {}; back.remove() }
+  const close = () => { markGuideSeen(); back.remove() }
   const draw = () => {
     title.textContent = steps[i][0]; body.textContent = steps[i][1]
     dots.textContent = steps.map((_, k) => (k === i ? '●' : '○')).join(' ')
