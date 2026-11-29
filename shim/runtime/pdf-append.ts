@@ -18,7 +18,8 @@ import { note } from './diag'
 type Handle = { read(buf: Uint8Array, offset: number, length: number, position: number): Promise<{ bytesRead: number }>; close(): Promise<void> }
 type Entry = { type: 1; offset: number; gen: number } | { type: 2; stream: number; index: number }
 
-const latin1 = (b: Uint8Array) => { let s = ''; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000)); return s }
+// a few thousand characters at a time: a long argument list overflows the stack (an iPad, "Maximum call stack size exceeded")
+const latin1 = (b: Uint8Array) => { let s = ''; for (let i = 0; i < b.length; i += 4096) s += String.fromCharCode.apply(null, b.subarray(i, i + 4096) as unknown as number[]); return s }
 const ascii = (s: string) => { const u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i) & 255; return u }
 
 class Reader {
@@ -259,7 +260,9 @@ export async function buildAppend(h: Handle, size: number, pageIndices: number[]
   if (doc.trailer.has(PDFName.of('Encrypt'))) return null
   const sizeObj = doc.trailer.get(PDFName.of('Size'))
   if (!(sizeObj instanceof PDFNumber)) return null
-  const oldSize = Math.max(sizeObj.asNumber(), ...[...doc.xref.keys()].map((n) => n + 1))
+  // the highest object number in use (a loop: a big file's index has more entries than a call can take as arguments)
+  let oldSize = sizeObj.asNumber()
+  for (const n of doc.xref.keys()) if (n + 1 > oldSize) oldSize = n + 1
   const pages = new Map<number, { ref: PDFRef; dict: PDFDict; rotate: number }>()
   for (const i of new Set([...pageIndices, ...deletes.map((d) => d.pageIndex)])) {
     const p = await doc.page(i)
