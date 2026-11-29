@@ -47,6 +47,9 @@ const CSS = `
   display:flex;align-items:center;justify-content:center;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);
   touch-action:manipulation;-webkit-tap-highlight-color:transparent;padding:0}
 #ae-hl.on{background:#f5c400;border-color:#f5c400;color:#222}
+/* on the iPad the ribbon holds the tools (홈 / 주석 › 형광펜 · 펜 · 지우개): no floating buttons over the page */
+html:not([data-device='phone']) #ae-pen,html:not([data-device='phone']) #ae-hl,html:not([data-device='phone']) #ae-eraser{display:none !important}
+.ae-rb-tool .rb-big-icon svg{width:22px;height:22px}
 html.ae-erasing .pdf-scroll{cursor:cell}
 html.ae-erasing .pdf-scroll .textLayer{pointer-events:none}
 html.ae-pencil .pdf-draw-active{touch-action:pan-x pan-y pinch-zoom !important}
@@ -264,16 +267,48 @@ export function installPdfPencil() {
     const b = document.createElement('button')
     b.id = 'ae-pen'; b.type = 'button'; b.innerHTML = PEN_SVG; b.hidden = true
     // the pen: from the highlighter it switches to the pen (the tool stays armed)
-    b.onclick = () => { if (hlOn) { setHighlighter(false); if (!inkArmed()) setInk(true) } else setInk(!inkArmed()) }
-    document.body.appendChild(b)
-    const hb = document.createElement('button')
-    hb.id = 'ae-hl'; hb.type = 'button'; hb.innerHTML = HL_SVG; hb.hidden = true
-    hb.onclick = () => {
+    const penClick = () => { if (eraserOn) setEraser(false); if (hlOn) { setHighlighter(false); if (!inkArmed()) setInk(true) } else setInk(!inkArmed()) }
+    const hlClick = () => {
       if (hlOn && inkArmed()) { setHighlighter(false); setInk(false); return }
       if (eraserOn) setEraser(false)
       setHighlighter(true); setInk(true)
     }
+    b.onclick = penClick
+    document.body.appendChild(b)
+    const hb = document.createElement('button')
+    hb.id = 'ae-hl'; hb.type = 'button'; hb.innerHTML = HL_SVG; hb.hidden = true
+    hb.onclick = hlClick
     document.body.appendChild(hb)
+    // the ribbon's 형광펜 (홈 and 주석): with text selected it highlights that text (the editor's own); with none it is
+    // the Pencil highlighter (App.tsx edit)
+    ;(window as any).__aeHighlighterClick = (): boolean => {
+      const sel = getSelection()
+      if (sel && !sel.isCollapsed && sel.toString().trim()) return false
+      hlClick()
+      return true
+    }
+    // 펜 and 지우개 beside the ribbon's 형광펜
+    const ribbonButton = (cls: string, svg: string, ko: string, en: string, run: () => void) => {
+      const x = document.createElement('button')
+      x.type = 'button'; x.className = `rb-big ae-rb-tool ${cls}`
+      x.innerHTML = `<span class="rb-big-icon">${svg}</span><span>${KO() ? ko : en}</span>`
+      x.dataset.tip = KO() ? ko : en
+      x.addEventListener('mousedown', (e) => e.preventDefault())
+      x.onclick = run
+      return x
+    }
+    const placeRibbon = () => {
+      for (const wrap of document.querySelectorAll<HTMLElement>('.rb-highlight-drop-wrap')) {
+        let pen = wrap.nextElementSibling as HTMLElement | null
+        if (!pen?.classList.contains('ae-rb-pen')) { pen = ribbonButton('ae-rb-pen', PEN_SVG, '펜', 'Pen', penClick); wrap.after(pen) }
+        let era = pen.nextElementSibling as HTMLElement | null
+        if (!era?.classList.contains('ae-rb-eraser')) { era = ribbonButton('ae-rb-eraser', ERASER_SVG, '지우개', 'Eraser', () => setEraser(!eraserOn)); pen.after(era) }
+        const armed = inkArmed()
+        pen.classList.toggle('active', armed && !hlOn)
+        era.classList.toggle('active', eraserOn)
+        wrap.querySelector('.rb-highlight-main')?.classList.toggle('active', armed && hlOn)
+      }
+    }
     const er = document.createElement('button')
     er.id = 'ae-eraser'; er.type = 'button'; er.innerHTML = ERASER_SVG; er.hidden = true
     er.onclick = () => setEraser(!eraserOn)
@@ -298,6 +333,7 @@ export function installPdfPencil() {
       er.classList.toggle('on', eraserOn)
       er.setAttribute('aria-label', eraserOn ? (ko ? '지우개 끄기' : 'Eraser off') : (ko ? '지우개 (선을 문질러 지우기)' : 'Eraser (rub out strokes)'))
       er.setAttribute('aria-pressed', String(eraserOn))
+      placeRibbon()
     }
     let raf = 0
     new MutationObserver(() => { cancelAnimationFrame(raf); raf = requestAnimationFrame(sync) })
