@@ -50,6 +50,15 @@ const CSS = `
 /* on the iPad the ribbon holds the tools (홈 / 주석 › 형광펜 · 펜 · 지우개): no floating buttons over the page */
 html:not([data-device='phone']) #ae-pen,html:not([data-device='phone']) #ae-hl,html:not([data-device='phone']) #ae-eraser{display:none !important}
 .ae-rb-tool .rb-big-icon svg{width:22px;height:22px}
+.ae-pop{position:fixed;z-index:10000;display:flex;flex-direction:column;gap:1px;padding:6px;min-width:140px;border-radius:10px;
+  background:var(--chrome-bg,var(--surface,#fff));color:inherit;border:1px solid rgba(128,128,128,.3);box-shadow:0 8px 28px rgba(0,0,0,.18)}
+.ae-pop-item{display:flex;align-items:center;gap:10px;padding:8px 10px;border:0;background:none;color:inherit;font-size:14px;border-radius:6px;text-align:left}
+.ae-pop-item:active,.ae-pop-item:hover{background:rgba(128,128,128,.15)}
+.ae-pop-item.on{background:rgba(10,132,255,.14);font-weight:600}
+.ae-pop-dot{width:18px;height:18px;border-radius:9px;flex:none;border:1px solid rgba(0,0,0,.15)}
+.ae-pop-line{width:26px;flex:none;display:flex;align-items:center}.ae-pop-line i{display:block;width:100%;background:currentColor;border-radius:3px}
+.ae-pop-size{width:26px;height:24px;flex:none;display:flex;align-items:center;justify-content:center}.ae-pop-size i{display:block;border-radius:50%;border:1.5px solid currentColor}
+.ae-pop-sep{height:1px;margin:4px 6px;background:rgba(128,128,128,.3)}
 html.ae-erasing .pdf-scroll{cursor:cell}
 html.ae-erasing .pdf-scroll .textLayer{pointer-events:none}
 html.ae-pencil .pdf-draw-active{touch-action:pan-x pan-y pinch-zoom !important}
@@ -238,7 +247,7 @@ export function installPdfPencil() {
     e.stopPropagation(); e.preventDefault()
     const x = e.clientX, y = e.clientY
     if (last) {
-      const n = Math.min(20, Math.floor(Math.hypot(x - last[0], y - last[1]) / 8))
+      const n = Math.min(24, Math.floor(Math.hypot(x - last[0], y - last[1]) / Math.max(4, ((window as any).__aeEraserSize ?? 12) * 0.6)))
       for (let k = 1; k <= n; k++) queue.push([last[0] + ((x - last[0]) * k) / (n + 1), last[1] + ((y - last[1]) * k) / (n + 1)])
     }
     queue.push([x, y]); last = [x, y]
@@ -297,15 +306,89 @@ export function installPdfPencil() {
       x.onclick = run
       return x
     }
+    // 펜 ▾ (color from the editor's own list, and how thick) and 지우개 ▾ (how big), the way 형광펜 ▾ picks its color.
+    // The thickness and the eraser's size are remembered (DrawLayer.tsx reads __aePenWidth, App.tsx __aeEraserSize).
+    const NAMES: Record<string, [string, string]> = { red: ['빨강', 'Red'], yellow: ['노랑', 'Yellow'], green: ['초록', 'Green'], blue: ['파랑', 'Blue'], black: ['검정', 'Black'] }
+    const WIDTHS: Array<[number, string, string]> = [[1, '가늘게', 'Thin'], [2, '보통', 'Medium'], [4, '굵게', 'Thick']]
+    const SIZES: Array<[number, string, string]> = [[7, '작게', 'Small'], [12, '보통', 'Medium'], [22, '크게', 'Large']]
+    const g = window as any
+    const remembered = (k: string, d: number) => { try { const v = Number(localStorage.getItem(k)); return v > 0 ? v : d } catch { return d } }
+    g.__aePenWidth = remembered('alleditor.penWidth', 2)
+    g.__aeEraserSize = remembered('alleditor.eraserSize', 12)
+    const css = (c: number[]) => `rgb(${Math.round(c[0] * 255)}, ${Math.round(c[1] * 255)}, ${Math.round(c[2] * 255)})`
+    let pop: HTMLElement | null = null
+    const closePop = () => { pop?.remove(); pop = null }
+    document.addEventListener('pointerdown', (e) => { if (pop && !(e.target instanceof Node && pop.contains(e.target)) && !(e.target as Element)?.closest?.('.ae-rb-caret')) closePop() }, true)
+    const item = (label: string, lead: string, on: boolean, run: () => void) => {
+      const x = document.createElement('button'); x.type = 'button'; x.className = 'ae-pop-item' + (on ? ' on' : '')
+      x.innerHTML = `${lead}<span class="ae-pop-label">${label}</span>`
+      x.addEventListener('mousedown', (e) => e.preventDefault())
+      x.onclick = () => { run(); closePop() }
+      return x
+    }
+    const showPop = (caret: HTMLElement, fill: (p: HTMLElement) => void) => {
+      if (pop) { closePop(); return }
+      pop = document.createElement('div'); pop.className = 'ae-pop'
+      fill(pop)
+      document.body.append(pop)
+      const r = caret.getBoundingClientRect()
+      pop.style.left = `${Math.max(8, Math.min(r.left - 60, innerWidth - pop.offsetWidth - 8))}px`
+      pop.style.top = `${r.bottom + 4}px`
+    }
+    const toPen = () => { if (eraserOn) setEraser(false); if (hlOn) setHighlighter(false); if (!inkArmed()) setInk(true) }
+    const penMenu = (caret: HTMLElement) => showPop(caret, (p) => {
+      const cur = (() => { try { return g.__aeDrawColor?.() } catch { return null } })()
+      for (const c of (g.__aeDrawColors ?? []) as Array<{ name: string; rgb: [number, number, number] }>) {
+        const nm = NAMES[c.name] ?? [c.name, c.name]
+        const same = Array.isArray(cur) && cur.every((v: number, i: number) => Math.abs(v - c.rgb[i]) < 0.01)
+        p.append(item(KO() ? nm[0] : nm[1], `<span class="ae-pop-dot" style="background:${css(c.rgb)}"></span>`, same, () => { g.__aeSetDrawColor?.(c.rgb); toPen() }))
+      }
+      const sep = document.createElement('div'); sep.className = 'ae-pop-sep'; p.append(sep)
+      for (const [w, ko, en] of WIDTHS) {
+        p.append(item(KO() ? ko : en, `<span class="ae-pop-line"><i style="height:${w * 1.5}px"></i></span>`, g.__aePenWidth === w, () => {
+          g.__aePenWidth = w; try { localStorage.setItem('alleditor.penWidth', String(w)) } catch {}
+          toPen()
+        }))
+      }
+    })
+    const eraserMenu = (caret: HTMLElement) => showPop(caret, (p) => {
+      for (const [r, ko, en] of SIZES) {
+        p.append(item(KO() ? ko : en, `<span class="ae-pop-size"><i style="width:${r}px;height:${r}px"></i></span>`, g.__aeEraserSize === r, () => {
+          g.__aeEraserSize = r; try { localStorage.setItem('alleditor.eraserSize', String(r)) } catch {}
+          if (!eraserOn) setEraser(true)
+        }))
+      }
+    })
+    const split = (cls: string, main: HTMLElement, label: [string, string], open: (c: HTMLElement) => void) => {
+      const w = document.createElement('div'); w.className = `rb-drop-wrap rb-highlight-split ${cls}`
+      const caret = document.createElement('button'); caret.type = 'button'; caret.className = 'rb-highlight-caret ae-rb-caret'
+      caret.innerHTML = '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>'
+      caret.title = KO() ? label[0] : label[1]; caret.setAttribute('aria-label', caret.title)
+      caret.addEventListener('mousedown', (e) => e.preventDefault())
+      caret.onclick = () => open(caret)
+      w.append(main, caret)
+      return w
+    }
     const placeRibbon = () => {
       for (const wrap of document.querySelectorAll<HTMLElement>('.rb-highlight-drop-wrap')) {
-        let pen = wrap.nextElementSibling as HTMLElement | null
-        if (!pen?.classList.contains('ae-rb-pen')) { pen = ribbonButton('ae-rb-pen', PEN_SVG, '펜', 'Pen', penClick); wrap.after(pen) }
-        let era = pen.nextElementSibling as HTMLElement | null
-        if (!era?.classList.contains('ae-rb-eraser')) { era = ribbonButton('ae-rb-eraser', ERASER_SVG, '지우개', 'Eraser', () => setEraser(!eraserOn)); pen.after(era) }
+        let penWrap = wrap.nextElementSibling as HTMLElement | null
+        if (!penWrap?.classList.contains('ae-rb-pen-wrap')) {
+          const main = ribbonButton('ae-rb-pen', PEN_SVG, '펜', 'Pen', penClick)
+          main.querySelector('.rb-big-icon')!.innerHTML = `<span class="rb-big-icon-colored">${PEN_SVG}<span class="rb-color-bar"></span></span>`
+          penWrap = split('ae-rb-pen-wrap', main, ['펜 색·굵기', 'Pen color and width'], penMenu)
+          wrap.after(penWrap)
+        }
+        let eraWrap = penWrap.nextElementSibling as HTMLElement | null
+        if (!eraWrap?.classList.contains('ae-rb-eraser-wrap')) {
+          eraWrap = split('ae-rb-eraser-wrap', ribbonButton('ae-rb-eraser', ERASER_SVG, '지우개', 'Eraser', () => setEraser(!eraserOn)), ['지우개 크기', 'Eraser size'], eraserMenu)
+          penWrap.after(eraWrap)
+        }
         const armed = inkArmed()
-        pen.classList.toggle('active', armed && !hlOn)
-        era.classList.toggle('active', eraserOn)
+        penWrap.querySelector('.ae-rb-pen')!.classList.toggle('active', armed && !hlOn)
+        const bar = penWrap.querySelector<HTMLElement>('.rb-color-bar')
+        const c = (() => { try { return g.__aeDrawColor?.() } catch { return null } })()
+        if (bar && Array.isArray(c) && bar.style.background !== css(c)) bar.style.background = css(c)
+        eraWrap.querySelector('.ae-rb-eraser')!.classList.toggle('active', eraserOn)
         wrap.querySelector('.rb-highlight-main')?.classList.toggle('active', armed && hlOn)
       }
     }
@@ -408,8 +491,14 @@ export function installPdfPencil() {
   // Apple Pencil double tap (home.ts passes it on): the eraser, and back to the tool used before it (pen or
   // highlighter), as Notes does
   let beforeEraser: 'pen' | 'hl' = 'pen'
+  let lastTap = 0
   addEventListener('message', (e) => {
     if ((e.data as { type?: string } | null)?.type !== 'ae-pencil-tap' || !document.querySelector('.pdf-scroll')) return
+    // a PDF tab that is not on screen (another tab is) leaves it to that one
+    try { const fe = window.frameElement as HTMLElement | null; if (fe && (fe.hidden || fe.offsetParent === null)) return } catch {}
+    if (document.hidden) return
+    // the home page passes the app's window event on as well: one tap, one switch
+    const now = Date.now(); if (now - lastTap < 300) return; lastTap = now
     if (eraserOn) {
       setEraser(false)
       if (beforeEraser === 'hl') setHighlighter(true)

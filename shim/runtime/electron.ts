@@ -2,6 +2,7 @@ import { isNative, nativeOpenUrl } from './native-files'
 // Minimal in-page "Electron": ipcMain/ipcRenderer talk directly, dialogs are iOS pickers,
 // everything else is an inert deep Proxy so unported features no-op instead of crashing.
 import fs, { DOCS_ROOT, flush } from './fs'
+import { crc32, deflateSync } from './zlib'
 import { typedPath, kindFolder } from './folders'
 import { printCurrentDocument, htmlToPdf, printerChoices, sendToPrinter, pageInchesFromElectron } from './print'
 
@@ -214,7 +215,43 @@ export const webFrame: any = { isWordMisspelled: () => false, getWordSuggestions
 export const webUtils: any = { getPathForFile: (f: File) => f.name }
 export const screen: any = { getPrimaryDisplay: () => ({ workAreaSize: { width: innerWidth, height: innerHeight }, scaleFactor: devicePixelRatio, bounds: { x: 0, y: 0, width: innerWidth, height: innerHeight }, workArea: { x: 0, y: 0, width: innerWidth, height: innerHeight } }), getAllDisplays: () => [], on: () => {} }
 export const net: any = { fetch: (...a: any[]) => (fetch as any)(...a), request: () => inert('req'), isOnline: () => navigator.onLine }
-export const nativeImage: any = inert('nativeImage')
+// nativeImage: the PDF editor's live preview (a page region re-rendered by pdfium without a deleted annotation,
+// a moved image …) and other bitmaps become PNGs here. Without it the preview failed and a deleted saved stroke stayed
+// on the page until the next save.
+function pngFromBgra(bgra: Uint8Array, width: number, height: number): Buffer {
+  const raw = new Uint8Array((width * 4 + 1) * height)
+  for (let y = 0; y < height; y++) {
+    const o = y * (width * 4 + 1), r = y * width * 4
+    raw[o] = 0 // no filter
+    for (let x = 0; x < width * 4; x += 4) {
+      raw[o + 1 + x] = bgra[r + x + 2]; raw[o + 2 + x] = bgra[r + x + 1]; raw[o + 3 + x] = bgra[r + x]; raw[o + 4 + x] = bgra[r + x + 3]
+    }
+  }
+  const chunk = (type: string, data: Uint8Array) => {
+    const head = new Uint8Array(8 + data.length + 4), dv = new DataView(head.buffer)
+    dv.setUint32(0, data.length); for (let i = 0; i < 4; i++) head[4 + i] = type.charCodeAt(i)
+    head.set(data, 8); dv.setUint32(8 + data.length, crc32(head.subarray(4, 8 + data.length)))
+    return head
+  }
+  const ihdr = new Uint8Array(13), dv = new DataView(ihdr.buffer)
+  dv.setUint32(0, width); dv.setUint32(4, height); ihdr[8] = 8; ihdr[9] = 6 // 8-bit RGBA
+  const idat = new Uint8Array(deflateSync(Buffer.from(raw)))
+  const parts = [new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', idat), chunk('IEND', new Uint8Array(0))]
+  return Buffer.concat(parts.map((p) => Buffer.from(p)))
+}
+const bitmapImage = (bgra: Uint8Array, width: number, height: number): any => ({
+  isEmpty: () => !width || !height,
+  getSize: () => ({ width, height }),
+  toBitmap: () => Buffer.from(bgra),
+  getBitmap: () => Buffer.from(bgra),
+  toPNG: () => pngFromBgra(bgra, width, height),
+  toDataURL: () => 'data:image/png;base64,' + pngFromBgra(bgra, width, height).toString('base64'),
+})
+export const nativeImage: any = new Proxy(inert('nativeImage'), {
+  get: (t: any, k: string) => (k === 'createFromBitmap'
+    ? (buf: Uint8Array, o: { width: number; height: number }) => bitmapImage(new Uint8Array(buf), o.width, o.height)
+    : k === 'createEmpty' ? () => bitmapImage(new Uint8Array(0), 0, 0) : t[k]),
+})
 const protoHandlers = new Map<string, Fn>()
 export const protocol: any = {
   handle: (scheme: string, f: Fn) => { protoHandlers.set(scheme, f) },

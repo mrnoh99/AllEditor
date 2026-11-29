@@ -209,8 +209,8 @@ func aeInstallScribbleGate(_ webView: WKWebView) {
 }
 
 // Apple Pencil double tap (UIPencilInteraction): in the PDF editor it switches between the eraser and the tool used
-// before it (pen or highlighter). The web view never sees the tap, so it goes to the page as a window event
-// ("ae-pencil-tap"; the home page passes it on to the open document, shim/runtime/pdf-pencil.ts). The setting in
+// before it (pen or highlighter). The web view never sees the tap, so it goes to every frame of the page as a message
+// ("ae-pencil-tap"; the PDF page on screen acts on it, shim/runtime/pdf-pencil.ts). The setting in
 // Settings › Apple Pencil is followed: "Off" does nothing here.
 final class AEPencilTap: NSObject, UIPencilInteractionDelegate {
     weak var webView: WKWebView?
@@ -218,7 +218,10 @@ final class AEPencilTap: NSObject, UIPencilInteractionDelegate {
         let preferred = UIPencilInteraction.preferredTapAction
         if preferred == .ignore { return }
         let action = preferred == .switchPrevious ? "previous" : "eraser"
-        webView?.evaluateJavaScript("window.dispatchEvent(new CustomEvent('ae-pencil-tap', { detail: '\(action)' }))", completionHandler: nil)
+        // the office suite is a frame inside the app's page, and each document a frame inside it: every frame gets the
+        // message (a cross-origin frame can still be posted to), and the PDF page that is on screen acts on it
+        let js = "(function f(w){try{w.postMessage({type:'ae-pencil-tap',action:'\(action)'},'*')}catch(e){}for(var i=0;i<w.frames.length;i++)f(w.frames[i])})(window)"
+        webView?.evaluateJavaScript(js, completionHandler: nil)
     }
 }
 private let aePencilTap = AEPencilTap()
