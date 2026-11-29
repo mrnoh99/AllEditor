@@ -43,6 +43,8 @@ const CSS = `
 html.ae-erasing .pdf-scroll{cursor:cell}
 html.ae-erasing .pdf-scroll .textLayer{pointer-events:none}
 html.ae-pencil .pdf-draw-active{touch-action:pan-x pan-y pinch-zoom !important}
+/* erasing: no "주석을 삭제했습니다 · 실행 취소" notice after each rub (실행 취소 stays in the ribbon and ⌘Z) */
+html.ae-erasing .pdf-toast,html.ae-quiet-erase .pdf-toast{display:none !important}
 `
 const ERASER_SVG = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m7 21-4.3-4.3a1 1 0 0 1 0-1.4l9.6-9.6a1 1 0 0 1 1.4 0l5.6 5.6a1 1 0 0 1 0 1.4L13 21"/><path d="M22 21H7"/><path d="m5 11 9 9"/></svg>'
 const PEN_SVG = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>'
@@ -80,20 +82,38 @@ function saveSoon() {
     if (b && !b.disabled) b.click()
   }, 1500)
 }
-/** delete the drawing under (x, y); true when one was removed */
-async function eraseAt(x: number, y: number): Promise<boolean> {
-  const done = await eraseOnce(x, y)
-  if (done) saveSoon()
+// a big PDF (over 30 MB, fs.ts __aeBigDoc): its save holds the page for seconds, so it is not saved while the pen is
+// in use; the editor's autosave asks __aePdfBusy (App.tsx edit), and saves once the pen has rested 20 s
+let lastPen = 0
+const docPath = () => { try { return String((window as any).__aeDocPath?.() ?? '') } catch { return '' } }
+const bigDoc = () => !!(window as any).__aeBigDoc?.(docPath())
+;(window as any).__aePdfBusy = (p: string) => !!(window as any).__aeBigDoc?.(p) && Date.now() - lastPen < 20000
+/** delete the drawing under (x, y); true when one was removed. `rub`: the eraser rubbing (only the part of a pen
+ *  stroke under it goes, like a picture eraser); without it the whole stroke (a finger tap while writing) */
+async function eraseAt(x: number, y: number, rub?: string): Promise<boolean> {
+  lastPen = Date.now()
+  let done = false
+  const part = (window as any).__aeEraseInkPart as ((x: number, y: number, k: string) => Promise<boolean>) | undefined
+  if (rub && part && !erasing) {
+    erasing = true
+    try { done = await part(x, y, rub) } catch { done = false } finally { erasing = false }
+  }
+  // a line, box or ellipse goes whole; while rubbing, a pen stroke (an svg polyline) never does (its pieces stay)
+  if (!done) done = await eraseOnce(x, y, !!rub)
+  if (done && !bigDoc()) saveSoon()
   return done
 }
-async function eraseOnce(x: number, y: number): Promise<boolean> {
+async function eraseOnce(x: number, y: number, noInk = false): Promise<boolean> {
   if (erasing) return false
-  if (!strokeAt(x, y)) {
+  const under = strokeAt(x, y)
+  // a pen stroke is drawn as a polyline (its hit area, while no tool is armed, as a path)
+  if (noInk && under && under.querySelector('polyline') && !under.querySelector('rect, ellipse, polygon, line')) return false
+  if (!under) {
     // not a stroke of this session: an Ink annotation already saved in the file (App.tsx __aeEraseSavedInk)
-    const saved = (window as any).__aeEraseSavedInk as ((x: number, y: number) => Promise<boolean>) | undefined
+    const saved = (window as any).__aeEraseSavedInk as ((x: number, y: number, noInk?: boolean) => Promise<boolean>) | undefined
     if (!saved) return false
     erasing = true
-    try { return await saved(x, y) } catch { return false } finally { erasing = false }
+    try { return await saved(x, y, noInk) } catch { return false } finally { erasing = false }
   }
   erasing = true
   try {
@@ -129,16 +149,30 @@ export function installPdfPencil() {
 
   // eraser on: the Pencil or a finger rubbing over the page deletes every stroke it touches
   let rubbing: number | null = null
+  // the points rubbed over, a few pixels apart (a fast rub leaves no bits standing), erased one after another
+  let rubKey = '', last: [number, number] | null = null, running = false
+  const queue: Array<[number, number]> = []
+  const drain = async () => {
+    if (running) return
+    running = true
+    try { while (queue.length) { const [x, y] = queue.shift()!; await eraseAt(x, y, rubKey) } } finally { running = false }
+  }
   const rub = (e: PointerEvent) => {
     if (!eraserOn) return
     const onPdf = e.target instanceof Element && !!e.target.closest('.pdf-scroll')
     if (e.type === 'pointerdown') {
       if (!onPdf || e.pointerId === 97) return
-      rubbing = e.pointerId
+      rubbing = e.pointerId; rubKey = 'ae-erase-' + Date.now(); last = null
     } else if (e.pointerId !== rubbing) return
-    if (e.type === 'pointerup' || e.type === 'pointercancel') { rubbing = null; e.stopPropagation(); return }
+    if (e.type === 'pointerup' || e.type === 'pointercancel') { rubbing = null; last = null; e.stopPropagation(); return }
     e.stopPropagation(); e.preventDefault()
-    void eraseAt(e.clientX, e.clientY)
+    const x = e.clientX, y = e.clientY
+    if (last) {
+      const n = Math.min(40, Math.floor(Math.hypot(x - last[0], y - last[1]) / 6))
+      for (let k = 1; k <= n; k++) queue.push([last[0] + ((x - last[0]) * k) / (n + 1), last[1] + ((y - last[1]) * k) / (n + 1)])
+    }
+    queue.push([x, y]); last = [x, y]
+    void drain()
   }
   for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'] as const) window.addEventListener(type, rub, true)
   document.addEventListener('touchmove', (e) => { if (eraserOn && rubbing !== null) e.preventDefault() }, { capture: true, passive: false })
@@ -149,7 +183,11 @@ export function installPdfPencil() {
     if (eraserOn || !pencilSeen || e.pointerType !== 'touch' || !inkArmed()) return
     if (e.type === 'pointerdown') { tap = { id: e.pointerId, x: e.clientX, y: e.clientY, t: e.timeStamp }; return }
     if (!tap || e.pointerId !== tap.id) return
-    if (e.type === 'pointerup' && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 10 && e.timeStamp - tap.t < 400) void eraseAt(tap.x, tap.y)
+    if (e.type === 'pointerup' && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 10 && e.timeStamp - tap.t < 400) {
+      // no notice for it either (the editor's toast lasts 5 s)
+      document.documentElement.classList.add('ae-quiet-erase')
+      void eraseAt(tap.x, tap.y).finally(() => setTimeout(() => document.documentElement.classList.remove('ae-quiet-erase'), 5500))
+    }
     if (e.type !== 'pointermove') tap = null
   }
   for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'] as const) window.addEventListener(type, fingerTap, true)
@@ -239,6 +277,7 @@ export function installPdfPencil() {
   // and a second pointer never joins a stroke in progress
   const gate = (e: PointerEvent) => {
     if (!drawLayer(e.target)) return
+    lastPen = Date.now()
     if (e.pointerType === 'pen') {
       if (e.type === 'pointerdown') penPointer = e.pointerId
       else if ((e.type === 'pointerup' || e.type === 'pointercancel') && e.pointerId === penPointer) penPointer = null
