@@ -1,3 +1,4 @@
+import { note } from './diag'
 // PDF + Apple Pencil (iPad). The PDF editor already has a freehand ink tool (주석 › 자유 그리기) whose strokes are
 // saved into the PDF as ink annotations. This layer makes it work the iPad way:
 //  - a pen button floats on the page: one tap arms / disarms the ink tool (it opens the 주석 tab when needed)
@@ -363,7 +364,49 @@ export function installPdfPencil() {
   }
   for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'] as const) window.addEventListener(type, fingerTap, true)
 
+  // 진단 정보 for a big PDF: how long a save, the reopening after it, the eraser's preview and each pen stroke took
+  const timeBig = () => {
+    const api = (window as any).pdfApi
+    if (!api || api.__aeTimed) return
+    try {
+      api.__aeTimed = true
+      for (const [k, label] of [['save', '저장 요청 (본체)'], ['pagePreviewPng', '지우기 미리보기']] as const) {
+        const f = api[k]
+        if (typeof f !== 'function') continue
+        api[k] = async (...a: any[]) => {
+          const t0 = performance.now()
+          try { return await f.apply(api, a) } finally { if (bigDoc()) note(`${label}: ${Math.round(performance.now() - t0)} ms`) }
+        }
+      }
+      const rc = api.readFileChunk
+      let run = 0
+      if (typeof rc === 'function') api.readFileChunk = async (path: string, from: number, to: number) => {
+        if (from === 0) run = performance.now()
+        const r = await rc.call(api, path, from, to)
+        if (run && bigDoc() && to >= (r?.fileSize ?? Infinity)) { note(`파일 다시 읽기 ${Math.round((r.fileSize ?? 0) / 1048576)} MB: ${Math.round(performance.now() - run)} ms`); run = 0 }
+        return r
+      }
+    } catch {}
+  }
+  let strokes = 0, stroke: { n: number; sum: number; max: number; gap: number; last: number } | null = null
+  const frameWatch = () => { if (!stroke) return; const now = performance.now(); stroke.gap = Math.max(stroke.gap, now - stroke.last); stroke.last = now; requestAnimationFrame(frameWatch) }
+  window.addEventListener('pointerdown', (e) => {
+    if (e.pointerType !== 'pen' || !inkArmed() || !bigDoc() || strokes >= 12) return
+    stroke = { n: 0, sum: 0, max: 0, gap: 0, last: performance.now() }; requestAnimationFrame(frameWatch)
+  }, true)
+  window.addEventListener('pointermove', (e) => {
+    if (!stroke || e.pointerType !== 'pen') return
+    const d = performance.now() - e.timeStamp
+    if (d >= 0 && d < 10000) { stroke.n++; stroke.sum += d; stroke.max = Math.max(stroke.max, d) }
+  }, true)
+  window.addEventListener('pointerup', () => {
+    if (!stroke) return
+    const s = stroke; stroke = null; strokes++
+    if (s.n) note(`펜 획: 이벤트 ${s.n}개, 지연 평균 ${Math.round(s.sum / s.n)} ms · 최대 ${Math.round(s.max)} ms, 화면 멈춤 최대 ${Math.round(s.gap)} ms`)
+  }, true)
+
   const start = () => {
+    timeBig()
     const style = document.createElement('style'); style.textContent = CSS; document.head.appendChild(style)
     const b = document.createElement('button')
     b.id = 'ae-pen'; b.type = 'button'; b.innerHTML = PEN_SVG; b.hidden = true

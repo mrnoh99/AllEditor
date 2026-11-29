@@ -224,6 +224,8 @@ const SOURCE_EDITS = {
   ],
   // the same "폭 맞춤" button in PDF (its own chooseFit('width')) and PowerPoint (fit the slide, zoomToFit)
   'apps/pdf/src/renderer/App.tsx': [
+    ["      const bytes = await readFileBytes(window.pdfApi, path)\n",
+     "      // [AllEditor] after an appended save of a big PDF: the open document's bytes plus the update (pdf-append.ts)\n      const bytes =\n        ((await (globalThis as any).__aeReloadBytes?.(path, previous)) as Uint8Array | null) ??\n        (await readFileBytes(window.pdfApi, path))\n"],
     ["  applyEditOpsRef.current = applyEditOps\n",
      "  applyEditOpsRef.current = applyEditOps\n  // [AllEditor] the Pencil's underline / squiggly / strikeout pens (shim/runtime/pdf-pencil.ts): the text drawn over gets\n  // that markup (applyMarkup reads the window's selection), in its remembered color\n  ;(window as any).__aeApplyMarkup = (type: MarkupType) => applyMarkup(type)\n  ;(window as any).__aeLineMarkupColor = (type: LineMarkupType) => lineMarkupColors[type]\n"],
     ["            data-tip={t('underline')}\n            onClick={() => applyMarkup('underline')}\n",
