@@ -11,6 +11,7 @@ import { note } from './diag'
 //    color of its selection bar); anywhere else (a scanned page) the stroke is a wide see-through marker line
 // iOS reports a Pencil touch as Touch.touchType === 'stylus' and a pointer event as pointerType 'pen'.
 
+const ADDPAGE_SVG = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M12 11v6M9 14h6"/></svg>'
 const KO = () => { try { return (JSON.parse(localStorage.getItem('alleditor.settings') || '{}').language ?? 'ko') !== 'en' } catch { return true } }
 const INK_TIPS = ['자유 그리기', 'Draw']
 const ANNOTATE_TABS = ['주석', 'Annotate']
@@ -116,6 +117,13 @@ function saveSoon() {
 let lastPen = 0
 const docPath = () => { try { return String((window as any).__aeDocPath?.() ?? '') } catch { return '' } }
 const bigDoc = () => !!(window as any).__aeBigDoc?.(docPath())
+/** this document's notebook paper (notebook-paper.ts), null for an ordinary PDF; read once per document */
+let paperOf: { path: string; paper: Promise<string | null> } | null = null
+const notebookPaper = (): Promise<string | null> => {
+  const p = docPath()
+  if (paperOf?.path !== p) paperOf = { path: p, paper: Promise.resolve((window as any).__aeNotebookPaper?.(p) ?? null).catch(() => null) }
+  return paperOf.paper
+}
 ;(window as any).__aePdfBusy = (p: string) => !!(window as any).__aeBigDoc?.(p) && Date.now() - lastPen < 20000
 /** delete the drawing under (x, y); true when one was removed. `rub`: the eraser rubbing (only the part of a pen
  *  stroke under it goes, like a picture eraser); without it the whole stroke (a finger tap while writing) */
@@ -523,6 +531,13 @@ export function installPdfPencil() {
       w.append(main, caret)
       return w
     }
+    // 페이지 추가: a page after the last one, the size of the last; in a 필기 노트 it has the notebook's paper, which is
+    // drawn into it by saving at once (save-pdf.ts appendBlankPages)
+    const addPage = () => {
+      const r = g.__aeAddPage?.()
+      if (!r?.ok) return
+      void notebookPaper().then((paper) => { if (paper && paper !== 'plain') setTimeout(() => void g.__aeSave?.(), 250) })
+    }
     const placeRibbon = () => {
       for (const wrap of document.querySelectorAll<HTMLElement>('.rb-highlight-drop-wrap')) {
         let penWrap = wrap.nextElementSibling as HTMLElement | null
@@ -537,6 +552,7 @@ export function installPdfPencil() {
           eraWrap = split('ae-rb-eraser-wrap', ribbonButton('ae-rb-eraser', ERASER_SVG, '지우개', 'Eraser', () => setEraser(!eraserOn)), ['지우개 크기', 'Eraser size'], eraserMenu)
           penWrap.after(eraWrap)
         }
+        if (!eraWrap.nextElementSibling?.classList.contains('ae-rb-addpage')) eraWrap.after(ribbonButton('ae-rb-addpage', ADDPAGE_SVG, '페이지 추가', 'Add page', addPage))
         const armed = inkArmed()
         penWrap.querySelector('.ae-rb-pen')!.classList.toggle('active', armed && !hlOn)
         const bar = penWrap.querySelector<HTMLElement>('.rb-color-bar')
@@ -557,6 +573,12 @@ export function installPdfPencil() {
     eraserButton = er
     const sync = () => {
       const hasDoc = !!document.querySelector('.pdf-scroll')
+      // a new 필기 노트 opens with the pen out (the home marks it)
+      if (hasDoc && document.querySelector('.pdf-page canvas')) {
+        try {
+          if (localStorage.getItem('alleditor.penOnOpen') === docPath()) { localStorage.removeItem('alleditor.penOnOpen'); setTimeout(() => { if (!inkArmed()) setInk(true) }, 300) }
+        } catch {}
+      }
       b.hidden = !hasDoc
       const on = inkArmed()
       // the tool disarmed elsewhere (Esc, another tool): the highlighter is off too

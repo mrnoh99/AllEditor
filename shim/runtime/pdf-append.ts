@@ -14,6 +14,7 @@ import {
 } from 'pdf-lib'
 import fs, { remoteAppendTarget } from './fs'
 import { note } from './diag'
+import { PAPERS, paperOps, type Paper } from './notebook-paper'
 
 type Handle = { read(buf: Uint8Array, offset: number, length: number, position: number): Promise<{ bytesRead: number }>; close(): Promise<void> }
 type Entry = { type: 1; offset: number; gen: number } | { type: 2; stream: number; index: number }
@@ -418,4 +419,30 @@ let lastAppend: { path: string; oldSize: number; tail: Uint8Array } | null = nul
     note(`저장 후 다시 열기: 읽지 않고 이어 붙임 ${Date.now() - t0} ms`)
     return out
   } catch { return null }
+}
+
+// ---- 필기 노트 (notebook-paper.ts) ----
+/** a page added to a notebook (save-pdf.ts appendBlankPages) gets the notebook's paper */
+;(globalThis as any).__aeNotebookPage = (doc: any, page: any) => {
+  // the editor's own pdf-lib objects: its names are looked up through its own PDFName (a key of the catalog)
+  const entries: Array<[any, any]> = doc?.catalog?.entries?.() ?? []
+  const hit = entries.find(([k]) => String(k) === '/AENotebook')
+  const paper = hit ? String(hit[1]).slice(1) : ''
+  if (!PAPERS.includes(paper as Paper) || paper === 'plain') return
+  const Name = hit![0].constructor as { of(n: string): unknown }
+  const { width, height } = page.getSize()
+  page.node.set(Name.of('Contents'), doc.context.register(doc.context.stream(paperOps(paper as Paper, width, height))))
+}
+/** the paper of a notebook ('lined', 'grid', …), null for any other PDF; read from the file's catalog only */
+;(globalThis as any).__aeNotebookPaper = async (path: string): Promise<string | null> => {
+  let h: any = null
+  try {
+    h = await (fs as any).promises.open(path, 'r')
+    const size = Number((await h.stat()).size)
+    const doc = new Doc(new Reader(h, size), PDFContext.create())
+    await doc.load()
+    const root = await doc.resolve(doc.trailer.get(PDFName.of('Root')))
+    const v = root instanceof PDFDict ? root.get(PDFName.of('AENotebook')) : undefined
+    return v ? String(v.toString()).slice(1) : null
+  } catch { return null } finally { await h?.close?.().catch?.(() => {}) }
 }
