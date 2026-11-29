@@ -73,7 +73,7 @@ const ls = (d) => { try { return fs.readdirSync(path.join(DOCS, d)).sort().join(
       await st.click('#scroll-content canvas', { position: { x: 300, y: 160 } }); await p.keyboard.type('점검'); await p.waitForTimeout(600)
       await p.mouse.click(447, 99); await p.waitForTimeout(6000)
       ok('한글 편집 후 저장', fs.statSync(file).mtimeMs > before, takeErrs().join(' / '))
-      ok('저장 전 백업은 Backup 폴더에', ls('Backup/HWPX').includes('한글문서.hwpx.bak') && !ls('HWPX').includes('.bak'), `Backup/HWPX=${ls('Backup/HWPX')} HWPX=${ls('HWPX')}`)
+      ok('저장 전 백업은 Backup 폴더에', /한글문서\.hwpx\.\d{8}-\d{6}\.bak/.test(ls('Backup/HWPX')) && !ls('HWPX').includes('.bak'), `Backup/HWPX=${ls('Backup/HWPX')} HWPX=${ls('HWPX')}`)
       await closeLast(); takeErrs()
     }
     await imp(path.join(IN, '가져온.hwp'), '가져온.hwp'); await p.waitForTimeout(22000)

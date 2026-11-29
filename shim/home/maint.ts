@@ -38,8 +38,20 @@ export async function pruneBackups() {
     localStorage.setItem('alleditor.backupPruned', String(Date.now()))
   } catch {}
   const old = Date.now() - BACKUP_DAYS * 864e5
-  for (const f of await listDevice('Backup')) if (f.mtime && f.mtime < old) await del(f.path)
+  const all = await listDevice('Backup')
+  for (const f of all) if (f.mtime && f.mtime < old) await del(f.path)
+  // the newest 5 of each document (the editor keeps one per save session: <name>.<time>.bak)
+  const byDoc = new Map<string, DevFile[]>()
+  for (const f of all) { if (f.mtime && f.mtime < old) continue; const d = docOfBackup(f.path); if (d) byDoc.set(d, [...(byDoc.get(d) ?? []), f]) }
+  for (const files of byDoc.values()) for (const f of files.sort((a, b) => b.mtime - a.mtime).slice(BACKUPS_PER_DOC)) await del(f.path)
 }
+const BACKUPS_PER_DOC = 5
+/** Backup/<folder>/<name>.<time>.bak (or the older <name>.bak) → <folder>/<name> */
+const docOfBackup = (p: string): string | null => {
+  if (!p.startsWith('Backup/') || !/\.bak$/i.test(p)) return null
+  return p.slice('Backup/'.length).replace(/\.\d{8}-\d{6}\.bak$/i, '').replace(/\.bak$/i, '')
+}
+const stampNow = () => { const d = new Date(), t = (n: number) => String(n).padStart(2, '0'); return `${d.getFullYear()}${t(d.getMonth() + 1)}${t(d.getDate())}-${t(d.getHours())}${t(d.getMinutes())}${t(d.getSeconds())}` }
 
 type El = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string) => HTMLElementTagNameMap[K]
 
@@ -108,8 +120,9 @@ export function renderDiagnostics(wrap: HTMLElement, el: El, ko: boolean, toast:
   draw()
 }
 
-/** 이전 판으로 되돌리기: the copy a save kept of the document as it was before (Backup/<folder>/<name>.bak). 되살리기
- *  swaps the two, so the version replaced is kept as the backup in turn and the step can be undone. */
+/** 이전 판으로 되돌리기: the copies saves kept of a document as it was before (Backup/<folder>/<name>.<time>.bak, up
+ *  to 5 per document), grouped by document, newest first. 되살리기 writes the chosen one back; the state it replaces
+ *  is kept as a new backup first, so the step can be undone. */
 export function renderVersions(wrap: HTMLElement, el: El, ko: boolean, toast: (m: string) => void, isOpen: (docPath: string) => boolean, after: () => void) {
   const h = el('h2', '', ko ? '이전 판으로 되돌리기' : 'Earlier versions'); h.id = 'versions'; wrap.append(h)
   const box = el('div', 'group'); wrap.append(box)
@@ -118,10 +131,13 @@ export function renderVersions(wrap: HTMLElement, el: El, ko: boolean, toast: (m
     box.textContent = ''
     const baks = (await listDevice('Backup')).filter((f) => /\.bak$/i.test(f.path)).sort((a, b) => b.mtime - a.mtime)
     if (!baks.length) { box.append(el('p', 'hint', ko ? '저장 전 백업이 없습니다. 한글 문서를 저장하면 그 전 상태가 여기에 남습니다.' : 'No backups yet. Saving a Hangul document keeps the state before it here.')); return }
-    for (const f of baks.slice(0, 50)) {
-      const doc = f.path.slice('Backup/'.length).replace(/\.bak$/i, '')
+    const groups = new Map<string, DevFile[]>()
+    for (const f of baks) { const d = docOfBackup(f.path); if (d) groups.set(d, [...(groups.get(d) ?? []), f]) }
+    for (const [doc, files] of [...groups].slice(0, 30)) {
+      box.append(el('div', 'kind-head', doc.slice(doc.lastIndexOf('/') + 1)))
+      for (const f of files) {
       const row = el('div', 'fld')
-      const txt = el('span', 'fl'); txt.append(el('b', '', doc.slice(doc.lastIndexOf('/') + 1)), el('br'), el('small', 'nm', `${doc.slice(0, doc.lastIndexOf('/') + 1) || ''}${ko ? ' · 저장 전 상태 ' : ' · before the save of '}${new Date(f.mtime).toLocaleString()} · ${mb(f.size)}`))
+      const txt = el('span', 'fl'); txt.append(el('b', '', `${ko ? '저장 전 상태' : 'Before the save of'} ${new Date(f.mtime).toLocaleString()}`), el('br'), el('small', 'nm', `${doc.slice(0, doc.lastIndexOf('/') + 1) || ''} · ${mb(f.size)}`))
       const b = el('button', 'mini', ko ? '되살리기' : 'Restore')
       b.onclick = async () => {
         if (isOpen(`/Documents/${doc}`)) { alert(ko ? '이 문서가 열려 있습니다. 탭을 닫은 뒤 되살리세요.' : 'This document is open. Close its tab first.'); return }
@@ -130,12 +146,14 @@ export function renderVersions(wrap: HTMLElement, el: El, ko: boolean, toast: (m
         try {
           const old = (await Filesystem.readFile({ path: f.path, directory: Directory.Documents })).data as string
           const cur = await Filesystem.readFile({ path: doc, directory: Directory.Documents }).then((r) => r.data as string, () => null)
+          // the state being replaced becomes the newest backup, so 되살리기 can itself be undone
+          if (cur) await Filesystem.writeFile({ path: `Backup/${doc}.${stampNow()}.bak`, data: cur, directory: Directory.Documents })
           await Filesystem.writeFile({ path: doc, data: old, directory: Directory.Documents })
-          if (cur) await Filesystem.writeFile({ path: f.path, data: cur, directory: Directory.Documents })
           toast(ko ? '되살렸습니다' : 'Restored'); after(); void draw()
         } catch (e: any) { alert((ko ? '되살리지 못했습니다: ' : 'Could not restore: ') + (e?.message ?? e)); b.disabled = false }
       }
       row.append(txt, b); box.append(row)
+      }
     }
   }
   void draw()

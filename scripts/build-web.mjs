@@ -48,9 +48,23 @@ const SOURCE_EDITS = {
   'apps/hwp/src/main/save-plan.ts': [
     // the copy a save keeps of the bytes it replaces goes to AllEditor › Backup (same folders below it), not beside the
     // document, where every saved 한글 file left a .bak in the folders the user browses
-    ["import type { HwpFormat } from '../shared/ipc'\n", "import type { HwpFormat } from '../shared/ipc'\nimport { mkdirSync } from 'node:fs'\n"],
+    ["import type { HwpFormat } from '../shared/ipc'\n", "import type { HwpFormat } from '../shared/ipc'\nimport { mkdirSync, readdirSync, unlinkSync } from 'node:fs'\n"],
     ['export function backupPathFor(path: string): string {\n  return `${path}.bak`\n}',
-     "export function backupPathFor(path: string): string {\n  const docs = '/Documents/'\n  if (!path.startsWith(docs) || path.startsWith(docs + 'Backup/')) return `${path}.bak`\n  const kept = `${docs}Backup/${path.slice(docs.length)}.bak`\n  try { mkdirSync(kept.slice(0, kept.lastIndexOf('/')), { recursive: true }) } catch {}\n  return kept\n}"],
+     "export function backupPathFor(path: string): string {\n" +
+     "  const docs = '/Documents/'\n" +
+     "  if (!path.startsWith(docs) || path.startsWith(docs + 'Backup/')) return `${path}.bak`\n" +
+     "  // AllEditor: one copy per save session, named by its time, the newest 5 of a document kept (Backup/<folder>/<name>.<time>.bak)\n" +
+     "  const d = new Date(), two = (n: number) => String(n).padStart(2, '0')\n" +
+     "  const stamp = `${d.getFullYear()}${two(d.getMonth() + 1)}${two(d.getDate())}-${two(d.getHours())}${two(d.getMinutes())}${two(d.getSeconds())}`\n" +
+     "  const kept = `${docs}Backup/${path.slice(docs.length)}.${stamp}.bak`, dir = kept.slice(0, kept.lastIndexOf('/'))\n" +
+     "  try { mkdirSync(dir, { recursive: true }) } catch {}\n" +
+     "  try {\n" +
+     "    const base = path.slice(path.lastIndexOf('/') + 1) + '.'\n" +
+     "    const mine = readdirSync(dir).map(String).filter((n) => n.startsWith(base) && /\\.(\\d{8}-\\d{6}\\.)?bak$/.test(n)).sort()\n" +
+     "    for (const n of mine.slice(0, Math.max(0, mine.length - 4))) { try { unlinkSync(`${dir}/${n}`) } catch {} }\n" +
+     "  } catch {}\n" +
+     "  return kept\n" +
+     "}"],
   ],
   'apps/hwp/src/renderer/save-flow.ts': [
     // the main process tells an autosave from a Save: an imported .hwp asks for its .hwpx name only on a Save
