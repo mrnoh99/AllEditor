@@ -207,3 +207,30 @@ func aeInstallScribbleGate(_ webView: WKWebView) {
     }
     if Thread.isMainThread { start() } else { DispatchQueue.main.async(execute: start) }
 }
+
+// Apple Pencil double tap (UIPencilInteraction): in the PDF editor it switches between the eraser and the tool used
+// before it (pen or highlighter). The web view never sees the tap, so it goes to the page as a window event
+// ("ae-pencil-tap"; the home page passes it on to the open document, shim/runtime/pdf-pencil.ts). The setting in
+// Settings › Apple Pencil is followed: "Off" does nothing here.
+final class AEPencilTap: NSObject, UIPencilInteractionDelegate {
+    weak var webView: WKWebView?
+    func pencilInteractionDidTap(_ interaction: UIPencilInteraction) {
+        let preferred = UIPencilInteraction.preferredTapAction
+        if preferred == .ignore { return }
+        let action = preferred == .switchPrevious ? "previous" : "eraser"
+        webView?.evaluateJavaScript("window.dispatchEvent(new CustomEvent('ae-pencil-tap', { detail: '\(action)' }))", completionHandler: nil)
+    }
+}
+private let aePencilTap = AEPencilTap()
+
+func aeInstallPencilTap(_ webView: WKWebView) {
+    let start = {
+        aePencilTap.webView = webView
+        if !webView.interactions.contains(where: { $0 is UIPencilInteraction }) {
+            let interaction = UIPencilInteraction()
+            interaction.delegate = aePencilTap
+            webView.addInteraction(interaction)
+        }
+    }
+    if Thread.isMainThread { start() } else { DispatchQueue.main.async(execute: start) }
+}

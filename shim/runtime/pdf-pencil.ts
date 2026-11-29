@@ -151,6 +151,7 @@ async function eraseOnce(x: number, y: number, noInk = false): Promise<boolean> 
 let hlOn = false, hlSince = 0
 function setHighlighter(on: boolean) {
   hlOn = on; hlSince = Date.now()
+  document.body?.classList.toggle('ae-hl-on', on) // a class change: the buttons redraw (their observer)
   const g = window as any
   if (on) {
     const c = (() => { try { return g.__aeHighlightColor?.() } catch { return null } })()
@@ -367,4 +368,19 @@ export function installPdfPencil() {
     if (pencilSeen || (penPointer !== null && e.pointerId !== penPointer)) e.stopPropagation()
   }
   for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'] as const) window.addEventListener(type, gate, true)
+
+  // Apple Pencil double tap (home.ts passes it on): the eraser, and back to the tool used before it (pen or
+  // highlighter), as Notes does
+  let beforeEraser: 'pen' | 'hl' = 'pen'
+  addEventListener('message', (e) => {
+    if ((e.data as { type?: string } | null)?.type !== 'ae-pencil-tap' || !document.querySelector('.pdf-scroll')) return
+    if (eraserOn) {
+      setEraser(false)
+      if (beforeEraser === 'hl') setHighlighter(true)
+      setInk(true)
+    } else {
+      beforeEraser = hlOn && inkArmed() ? 'hl' : 'pen'
+      setEraser(true)
+    }
+  })
 }
