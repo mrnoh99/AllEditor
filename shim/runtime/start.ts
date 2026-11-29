@@ -26,10 +26,12 @@ export function start(app: string, register: (open: string | null) => void, prel
     const q = new URLSearchParams(location.search), imp = q.get('import') === '1' ? q.get('open') : null
     // the conversion (home: convertImportedHwp) and any Save write the .hwpx in HWPX; an autosave leaves the copy alone
     ;(globalThis as any).__aeImportTarget = (p: string, automatic = false): string | null => {
-      if (!imp || !/\.hwp$/i.test(p) || p.normalize('NFC') !== imp.normalize('NFC')) return null
+      // a .hwp the engine could not write exactly (save-flow.ts): this Save goes to the .hwpx in HWPX
+      const forced = (globalThis as any).__aeForceHwpx === true && /\.hwp$/i.test(p)
+      if (!forced && (!imp || !/\.hwp$/i.test(p) || p.normalize('NFC') !== imp.normalize('NFC'))) return null
       // 설정 › 가져온 .hwp › .hwp 그대로 저장: the copy in HWP is the document, saved as .hwp
-      try { if (JSON.parse(localStorage.getItem('alleditor.settings') || '{}').hwpFormat === 'hwp') return null } catch {}
-      if (automatic) return ''
+      try { if (!forced && JSON.parse(localStorage.getItem('alleditor.settings') || '{}').hwpFormat === 'hwp') return null } catch {}
+      if (automatic && !forced) return ''
       // a .hwpx of the same name is there already: replace it, or keep both (the new one numbered)
       const want = p.slice(p.lastIndexOf('/') + 1).replace(/\.hwp$/i, '.hwpx'), free = typedPath(want)
       const same = free.slice(0, free.lastIndexOf('/') + 1) + want
@@ -39,6 +41,14 @@ export function start(app: string, register: (open: string | null) => void, prel
       }
       return free
     }
+  }
+  // the .hwpx a .hwp was saved as instead (the .hwp could not be written exactly; it stays as it was)
+  ;(globalThis as any).__aeHwpFallback = (saved: string) => {
+    const ko = (() => { try { return (JSON.parse(localStorage.getItem('alleditor.settings') || '{}').language ?? 'ko') === 'ko' } catch { return true } })()
+    const name = saved.slice(saved.lastIndexOf('/') + 1)
+    setTimeout(() => alert(ko
+      ? `이 문서는 .hwp로 정확히 저장되지 않아(다시 읽어 본 쪽 수가 달라짐) HWPX 폴더에 '${name}'(으)로 저장했습니다.\n원래 .hwp 파일은 바뀌지 않았습니다.`
+      : `This document could not be saved exactly as .hwp (reading it back gave a different page count), so it was saved as '${name}' in HWPX.\nThe original .hwp is unchanged.`), 0)
   }
   applyPhoneLayer()
   if (app === 'sheets') addSheetsMenu()

@@ -38,7 +38,8 @@ const req2 = (a) => {
 
 export async function bundleRuntime({ upstream, entry, outfile, appendExports = {} }) {
   globalThis.__upstream = upstream
-  await build({
+  const result = await build({
+    metafile: !!process.env.AE_META,
     stdin: { contents: "import '"+rt('process.ts')+"';\n"+entry, resolveDir: upstream, loader: 'ts', sourcefile: 'entry.ts' },
     outfile, bundle: true, format: 'iife', target: 'safari16', platform: 'browser', minify: true,
     sourcemap: false, logLevel: 'warning', legalComments: 'none',
@@ -47,6 +48,17 @@ export async function bundleRuntime({ upstream, entry, outfile, appendExports = 
     define: { 'process.env.NODE_ENV': '"production"', 'import.meta.env': '{}', 'import.meta.url': '"file:///app/out/main/index.js"', 'import.meta.dirname': '"/app/out/main"', 'import.meta.filename': '"/app/out/main/index.js"' },
     loader: { '.wasm': 'binary', '.node': 'empty', '.png': 'dataurl', '.svg': 'text', '.woff2': 'dataurl', '.ttf': 'dataurl' },
     plugins: [
+      {
+        // ppt-to-text (legacy .ppt text for the AI) requires codepage's full tables (5 MB, a third or more of a runtime
+        // that every tab parses before it shows anything); it only decodes UTF-16, which @genoffice/file-parse already
+        // provides as globalThis.cptable before loading it. The tables are left out.
+        name: 'codepage-tables-out',
+        setup(b) {
+          b.onResolve({ filter: /^(code'?\s*\+?\s*'?page|codepage)(\/(cputils|cptable)(\.js)?)?$/ }, () => ({ path: 'codepage', namespace: 'ae-codepage' }))
+          b.onResolve({ filter: /^\.\/cpt(able)?(\.js)?$/, }, (a) => (/[\\/]codepage[\\/]/.test(a.importer) ? { path: 'codepage', namespace: 'ae-codepage' } : undefined))
+          b.onLoad({ filter: /.*/, namespace: 'ae-codepage' }, () => ({ contents: 'module.exports = globalThis.cptable || { utils: { decode(cp, b) { if (cp !== 1200) throw new Error("codepage " + cp); return new TextDecoder("utf-16le").decode(b) } } }', loader: 'js' }))
+        },
+      },
       {
         name: 'append-exports',
         setup(b) {
@@ -102,4 +114,6 @@ export async function bundleRuntime({ upstream, entry, outfile, appendExports = 
       },
     ],
   })
+  // AE_META=1: a size report beside the bundle (what each runtime.js is made of)
+  if (result.metafile) (await import('node:fs')).writeFileSync(outfile + '.meta.json', JSON.stringify(result.metafile))
 }

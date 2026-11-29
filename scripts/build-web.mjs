@@ -40,6 +40,9 @@ const SOURCE_EDITS = {
     // a .hwp picked from outside AllEditor is a copy to edit: its first save is the .hwpx beside it (shim/runtime/start.ts)
     ['      if (mode !== \'saveAs\' && !saveAsHwpx && current && currentFormat) {\n        target = current\n',
      '      if (mode !== \'saveAs\' && !saveAsHwpx && current && currentFormat) {\n        const aeT = (globalThis as any).__aeImportTarget?.(current, mode === \'aeAuto\')\n        if (aeT === \'\') {\n          settleSave(wcId, false)\n          return { ok: true, canceled: true }\n        }\n        target = aeT ?? current\n'],
+    // the .hwpx retry of a .hwp the engine could not write (save-flow.ts) answers the same Save: its abort settles nothing
+    ['  ipcMain.on(HWP_CHANNELS.abortSave, (e) => {\n    pendingSaveByWc.delete(e.sender.id)\n    settleSave(e.sender.id, false)\n',
+     '  ipcMain.on(HWP_CHANNELS.abortSave, (e) => {\n    pendingSaveByWc.delete(e.sender.id)\n    if ((globalThis as any).__aeForceHwpx === true) return\n    settleSave(e.sender.id, false)\n'],
   ],
   'apps/docs/src/main/docs-main.ts': [
     // the archive of opened originals: 500 MB of a desktop disk is too much of an iPad's; 50 MB keeps the recent ones
@@ -69,6 +72,21 @@ const SOURCE_EDITS = {
   'apps/hwp/src/renderer/save-flow.ts': [
     // the main process tells an autosave from a Save: an imported .hwp asks for its .hwpx name only on a Save
     ['  const begin = await api.beginSave(mode)\n', '  const begin = await api.beginSave(automatic && mode === \'save\' ? (\'aeAuto\' as BeginSaveMode) : mode)\n'],
+    // a Save the engine cannot write as .hwp exactly (its read-back check fails) is written as .hwpx in HWPX instead;
+    // the .hwp stays as it was, and the user is told (start.ts: __aeForceHwpx, __aeHwpFallback). Autosaves only skip.
+    ["      const verify = await editor.exportHwpVerify()\n      if (!verify.recovered || verify.pageCountBefore !== verify.pageCountAfter) {\n        api.abortSave()\n",
+     "      const verify = await editor.exportHwpVerify()\n      if (!verify.recovered || verify.pageCountBefore !== verify.pageCountAfter || (globalThis as any).__aeTestHwpVerifyFail === true) {\n" +
+     "        const aeG = globalThis as any\n" +
+     "        const aeRetry = !automatic && typeof aeG.__aeHwpFallback === 'function' && !aeG.__aeForceHwpx\n" +
+     "        if (aeRetry) aeG.__aeForceHwpx = true // the main process keeps the Save's waiter for the retry (hwp-main.ts)\n" +
+     "        api.abortSave()\n" +
+     "        if (aeRetry) {\n" +
+     "          try {\n" +
+     "            const again = await runSave(editor, api, mode, automatic, { ...options, onStaleCheck: undefined })\n" +
+     "            if (again.kind === 'saved') aeG.__aeHwpFallback(again.path)\n" +
+     "            return again\n" +
+     "          } finally { aeG.__aeForceHwpx = false }\n" +
+     "        }\n"],
   ],
   'packages/ui/src/font-list.ts': [
     // the fonts neither the iPad nor the bundle has go to the end of every list (shim/runtime/fonts.ts MISSING)
@@ -338,7 +356,12 @@ for (const app of APPS) {
   run('npx', ['vite', 'build', '--config', 'vite.renderer.config.ts', '--outDir', out,
     '--emptyOutDir', '--base', `./`], appDir)
   if (app === 'sheets') cpSync(join(root, 'dist/xlsx.wasm'), join(out, 'xlsx.wasm'))
-  if (app === 'hwp') copyBundledFonts(join(out, 'studio'))
+  if (app === 'hwp') {
+    copyBundledFonts(join(out, 'studio'))
+    // the 한글 engine (rhwp's wasm) starts downloading with the studio page, not after its script has run
+    const sIdx = join(out, 'studio/index.html'), wasm = readdirSync(join(out, 'studio/assets')).find((n) => /^rhwp_bg-.*\.wasm$/.test(n))
+    if (wasm) writeFileSync(sIdx, readFileSync(sIdx, 'utf8').replace('<head>', `<head><link rel="preload" href="./assets/${wasm}" as="fetch" type="application/wasm" crossorigin>`))
+  }
   const rt = RUNTIMES[app]
   await bundleRuntime({
     upstream, outfile: join(out, 'runtime.js'), appendExports: {},

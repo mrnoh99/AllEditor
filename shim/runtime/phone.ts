@@ -30,20 +30,27 @@ html[data-device='phone']:not(.ae-ribbon-open) .ribbon-collapsible > .ribbon {
 }
 html[data-device='phone']:not(.ae-ribbon-open) .ribbon-body::-webkit-scrollbar,
 html[data-device='phone']:not(.ae-ribbon-open) .ribbon-collapsible > .ribbon::-webkit-scrollbar { display: none; }
+/* the marked groups give up their own boxes: their rows (Word / PowerPoint .rb-row, Excel .inline-tools) line up in the
+   one strip, in the order markShort ranks them: 굵게 · 기울임 · 밑줄 first, then 맞춤, 목록, and 글꼴 · 크기 last */
 html[data-device='phone']:not(.ae-ribbon-open) .ribbon-body > [data-ae-short],
-html[data-device='phone']:not(.ae-ribbon-open) .ribbon-collapsible > .ribbon > [data-ae-short] { flex: none !important; height: auto !important; padding: 0 4px !important; border: 0 !important; }
-html[data-device='phone']:not(.ae-ribbon-open) .ribbon-body > [data-ae-short] > *,
-html[data-device='phone']:not(.ae-ribbon-open) .ribbon-collapsible > .ribbon > [data-ae-short] > *,
-html[data-device='phone']:not(.ae-ribbon-open) .ribbon-body > [data-ae-short] .rb-row,
-html[data-device='phone']:not(.ae-ribbon-open) .ribbon-collapsible > .ribbon > [data-ae-short] .rb-row,
+html[data-device='phone']:not(.ae-ribbon-open) .ribbon-collapsible > .ribbon > [data-ae-short],
+html[data-device='phone']:not(.ae-ribbon-open) .ribbon-body > [data-ae-short] > .ribbon-group-items,
+html[data-device='phone']:not(.ae-ribbon-open) .ribbon-collapsible > .ribbon > [data-ae-short] > .ribbon-group-items,
+html[data-device='phone']:not(.ae-ribbon-open) .ribbon-body > [data-ae-short] > .ribbon-group-content,
+html[data-device='phone']:not(.ae-ribbon-open) .ribbon-collapsible > .ribbon > [data-ae-short] > .ribbon-group-content,
 html[data-device='phone']:not(.ae-ribbon-open) .ribbon-body > [data-ae-short] .rb-col,
 html[data-device='phone']:not(.ae-ribbon-open) .ribbon-collapsible > .ribbon > [data-ae-short] .rb-col,
 html[data-device='phone']:not(.ae-ribbon-open) .ribbon-body > [data-ae-short] .ribbon-rows,
-html[data-device='phone']:not(.ae-ribbon-open) .ribbon-collapsible > .ribbon > [data-ae-short] .ribbon-rows,
+html[data-device='phone']:not(.ae-ribbon-open) .ribbon-collapsible > .ribbon > [data-ae-short] .ribbon-rows { display: contents !important; }
+html[data-device='phone']:not(.ae-ribbon-open) .ribbon-body > [data-ae-short] .rb-row,
+html[data-device='phone']:not(.ae-ribbon-open) .ribbon-collapsible > .ribbon > [data-ae-short] .rb-row,
 html[data-device='phone']:not(.ae-ribbon-open) .ribbon-body > [data-ae-short] .inline-tools,
 html[data-device='phone']:not(.ae-ribbon-open) .ribbon-collapsible > .ribbon > [data-ae-short] .inline-tools {
-  display: flex !important; flex-direction: row !important; flex-wrap: nowrap !important; align-items: center !important; gap: 3px !important; height: auto !important;
+  display: flex !important; flex: none !important; flex-direction: row !important; flex-wrap: nowrap !important; align-items: center !important;
+  gap: 2px !important; height: auto !important; margin: 0 !important; padding: 0 6px !important; border-right: 1px solid rgba(128,128,128,.25);
 }
+html[data-device='phone']:not(.ae-ribbon-open) [data-ae-rank='1'] { order: 1; } html[data-device='phone']:not(.ae-ribbon-open) [data-ae-rank='2'] { order: 2; } html[data-device='phone']:not(.ae-ribbon-open) [data-ae-rank='3'] { order: 3; }
+html[data-device='phone']:not(.ae-ribbon-open) [data-ae-rank='4'] { order: 4; } html[data-device='phone']:not(.ae-ribbon-open) [data-ae-rank='5'] { order: 5; }
 /* Excel lays out ribbon and sheet as two grid rows: with the ribbon gone the sheet takes the one row left */
 html[data-device='phone']:not(.ae-ribbon-open):not(.ae-short-ok) main.app-shell { grid-template-rows: minmax(0, 1fr) !important; }
 /* the reading view's way out is the header's 편집 */
@@ -99,7 +106,9 @@ const STUDIO_CSS = `html[data-device='phone']:not(.ae-ribbon-open) #menu-bar,
 html[data-device='phone']:not(.ae-ribbon-open) #icon-toolbar { display: none !important; }
 html[data-device='phone']:not(.ae-ribbon-open) #style-bar { display: flex !important; flex-wrap: nowrap !important; overflow-x: auto !important; overflow-y: hidden; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
 html[data-device='phone']:not(.ae-ribbon-open) #style-bar::-webkit-scrollbar { display: none; }
-html[data-device='phone']:not(.ae-ribbon-open) #style-bar > * { flex-shrink: 0; }`
+html[data-device='phone']:not(.ae-ribbon-open) #style-bar > * { flex-shrink: 0; }
+/* 굵게 · 기울임 · 밑줄 … first, the style / font / size fields after them */
+html[data-device='phone']:not(.ae-ribbon-open) #style-bar > .sb-command-track { order: -1; }`
 function studioDocs(): Document[] {
   const out: Document[] = []
   for (const f of Array.from(document.querySelectorAll('iframe'))) { try { const d = f.contentDocument; if (d?.documentElement) out.push(d) } catch {} }
@@ -142,6 +151,12 @@ function markShort() {
     if (on) { any = true; if (!g.hasAttribute('data-ae-short')) g.setAttribute('data-ae-short', '') } else if (g.hasAttribute('data-ae-short')) g.removeAttribute('data-ae-short')
   }
   document.documentElement.classList.toggle('ae-short-ok', any)
+  // the rows of the strip, ranked (CSS order): the buttons used most come first on a narrow screen
+  for (const r of Array.from(document.querySelectorAll<HTMLElement>('[data-ae-short] .rb-row, [data-ae-short] .inline-tools'))) {
+    const labels = Array.from(r.querySelectorAll('button, input, select')).map((c) => (c.getAttribute('aria-label') || c.getAttribute('title') || c.getAttribute('data-tip') || '').trim()).join('|')
+    const rank = /(^|\|)(굵게|Bold)/i.test(labels) ? '1' : /(^|\|)(왼쪽 맞춤|Align left)/i.test(labels) ? '2' : /(^|\|)(글머리|Bullet)/i.test(labels) ? '3' : /(^|\|)(글꼴|Font)/i.test(labels) ? '4' : '5'
+    if (r.getAttribute('data-ae-rank') !== rank) r.setAttribute('data-ae-rank', rank)
+  }
 }
 /** the 홈 tab (the short row is made of its groups) */
 function homeTab() {
