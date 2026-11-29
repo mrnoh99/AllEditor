@@ -62,7 +62,7 @@ const SOURCE_EDITS = {
     ["      inkRef.current = [at[0], at[1]]\n      setLive({ kind: 'ink', pageIndex: 0, color, width: strokeWidth, paths: [inkRef.current] })\n",
      "      inkRef.current = [at[0], at[1]]\n      ;(globalThis as any).__aeHlPts = [[e.clientX, e.clientY]] // the highlighter's stroke on screen\n      setLive(aeInk(inkRef.current, color, strokeWidth))\n"],
     ["      inkRef.current = [...inkRef.current, at[0], at[1]]\n      setLive({ kind: 'ink', pageIndex: 0, color, width: strokeWidth, paths: [inkRef.current] })\n",
-     "      inkRef.current = [...inkRef.current, at[0], at[1]]\n      ;((globalThis as any).__aeHlPts ??= []).push([e.clientX, e.clientY])\n      setLive(aeInk(inkRef.current, color, strokeWidth))\n"],
+     "      // [AllEditor] every point the Pencil reported since the last event (iOS bundles them while the page is busy, e.g.\n      // drawing a big scan's pages): one point per event made a stroke come out in straight broken pieces\n      const aeBox = e.currentTarget.getBoundingClientRect()\n      const aeEvs = ((e.nativeEvent as any).getCoalescedEvents?.() ?? []) as { clientX: number; clientY: number }[]\n      const aeAdd: number[] = []\n      for (const q of aeEvs.length ? aeEvs : [e]) {\n        const [qx, qy] = viewToPdf(geom, (q.clientX - aeBox.left) / scale, (q.clientY - aeBox.top) / scale)\n        aeAdd.push(qx, qy)\n        ;((globalThis as any).__aeHlPts ??= []).push([q.clientX, q.clientY])\n      }\n      inkRef.current = [...inkRef.current, ...aeAdd]\n      setLive(aeInk(inkRef.current, color, strokeWidth))\n"],
     ["    onCommit(pending)\n  }\n",
      "    // a highlighter stroke over text marks that text (a real highlight) instead of staying a stroke\n    if (pending.kind === 'ink' && (pending as any).opacity !== undefined && (globalThis as any).__aeHighlightText?.((globalThis as any).__aeHlPts ?? [])) return\n    onCommit(pending)\n  }\n"],
     ["            <polyline\n              key={i}\n              points={pts.join(' ')}\n              fill=\"none\"\n              stroke={stroke}\n",
@@ -237,6 +237,8 @@ const SOURCE_EDITS = {
      "            // [AllEditor] with no text selected it is the Pencil highlighter (shim/runtime/pdf-pencil.ts)\n            onClick={() => { if ((window as any).__aeHighlighterClick?.() === true) return; applyMarkup('highlight') }}\n"],
     ["  applyEditOpsRef.current = applyEditOps\n",
      "  applyEditOpsRef.current = applyEditOps\n  // [AllEditor] the ribbon's 펜 ▾ (shim/runtime/pdf-pencil.ts): the pen's color from the editor's own list\n  ;(window as any).__aeDrawColor = () => drawColor\n  ;(window as any).__aeSetDrawColor = (c: [number, number, number]) => setDrawColor(c)\n  ;(window as any).__aeDrawColors = DRAW_COLORS\n"],
+    ["  applyEditOpsRef.current = applyEditOps\n",
+     "  applyEditOpsRef.current = applyEditOps\n  // [AllEditor] a big PDF opens without the page thumbnails (shim/runtime/pdf-pencil.ts): drawing a hundred big scans\n  // into them kept the page busy and the Pencil's strokes came late and broken\n  ;(window as any).__aeCloseSidebar = () => setSidebar(null)\n"],
   ],
   'apps/slides/src/renderer/App.tsx': [
     ['              <ZoomControls zoom={zoom} onPreview={previewZoom} />\n            </div>',
