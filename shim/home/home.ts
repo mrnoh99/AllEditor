@@ -11,6 +11,7 @@ import { installDiag } from '../runtime/diag'
 import { installPencilUi } from '../runtime/pencil-ui'
 import { pruneBackups, renderCleanup, renderDiagnostics, renderVersions } from './maint'
 import { showGuide, renderAbout } from './about'
+import { walkAll, searchInside, type Row } from './files'
 
 const APP_BY_EXT: Record<string, string> = {
   docx: 'docs', dotx: 'docs', doc: 'docs', dot: 'docs', odt: 'docs', ott: 'docs', hwp: 'hwp', hwpx: 'hwp',
@@ -616,7 +617,6 @@ async function openPicked() {
 // ---- 최근 문서 ----
 // The list is the AllEditor folder, newest first. ✕ only takes a document off this list (the file stays in the
 // folder); it comes back when the document is opened or changed again.
-type Row = { n: string; size: number; m: number; cloud?: boolean }
 const HIDDEN_KEY = 'alleditor.recentHidden'
 const readHidden = (): Record<string, number> => { try { return JSON.parse(localStorage.getItem(HIDDEN_KEY) || '{}') } catch { return {} } }
 const writeHidden = (h: Record<string, number>) => { try { localStorage.setItem(HIDDEN_KEY, JSON.stringify(h)) } catch {} }
@@ -642,36 +642,73 @@ function memRows(): Row[] {
   }
   return out
 }
-async function nativeRows(): Promise<Row[] | null> {
-  if (!isTauriOffice()) return null
-  try {
-    const out: Row[] = []
-    for (const d of LIST_DIRS) {
-      const { files } = await Filesystem.readdir({ path: d, directory: Directory.Documents }).catch(() => ({ files: [] as any[] }))
-      for (const f of files as any[]) if (f.type !== 'directory' && !String(f.name).startsWith('.') && appFor(String(f.name)))
-        out.push({ n: d ? `${d}/${f.name}` : String(f.name), size: Number(f.size ?? 0), m: Number(f.mtime ?? 0), cloud: !!f.cloud })
-    }
-    return out
-  } catch { return null }
-}
+/** the folder a path below AllEditor starts with ('' for a document at the top) */
+const topOf = (n: string) => (n.includes('/') ? n.slice(0, n.indexOf('/')) : '')
 // grouped by kind (한글 · Word · PowerPoint · Excel · PDF · Pages · Keynote · Numbers), newest first in each group,
 // or one list newest first; the choice is remembered
 const RECENT_VIEW_KEY = 'alleditor.recentView'
-const recentView = (): 'kind' | 'time' => { try { return localStorage.getItem(RECENT_VIEW_KEY) === 'time' ? 'time' : 'kind' } catch { return 'kind' } }
+type RecentView = 'kind' | 'time' | 'tree'
+const recentView = (): RecentView => { try { const v = localStorage.getItem(RECENT_VIEW_KEY); return v === 'time' || v === 'tree' ? v : 'kind' } catch { return 'kind' } }
 const KIND_ORDER = ['hwp', 'docs', 'slides', 'sheets', 'pdf', 'pages', 'key', 'numbers']
 const kindOf = (n: string) => (ext(n) === 'keyx' ? 'key' : IWORK_LABEL[ext(n)] ? ext(n) : appFor(n))
 /** 문서 검색: the words typed above the list (every document in AllEditor, also those taken off the recent list) */
 let recentQuery = ''
 const matches = (n: string, q: string) => q.split(/\s+/).filter(Boolean).every((w) => n.normalize('NFC').toLowerCase().includes(w))
+// 내용 검색 (the 내용 switch beside the search box): the words are looked for inside 한글 · Word · PowerPoint ·
+// Excel documents too (files.ts); the result of the last words is kept until the words change
+const INSIDE_KEY = 'alleditor.searchInside'
+let insideOn = (() => { try { return localStorage.getItem(INSIDE_KEY) === '1' } catch { return false } })()
+let inside = { q: '', done: 0, total: 0, found: [] as Row[], running: false }
+let insideToken = 0, insideTimer = 0
+const wordsOf = (q: string) => q.trim().normalize('NFC').toLowerCase().split(/\s+/).filter(Boolean)
+function startInside(list: HTMLElement, all: Row[]) {
+  clearTimeout(insideTimer)
+  const q = recentQuery.trim().normalize('NFC').toLowerCase()
+  if (!insideOn || q.replace(/\s+/g, '').length < 2) { insideToken++; inside = { q: '', done: 0, total: 0, found: [], running: false }; fillRecent(list, all); return }
+  if (inside.q === q && !inside.running) return
+  insideTimer = window.setTimeout(() => {
+    const token = ++insideToken
+    inside = { q, done: 0, total: 0, found: [], running: true }
+    const scope = recentView() === 'tree' ? all : all.filter((r) => !SOURCE_FOLDERS.has(topOf(r.n)))
+    void searchInside(scope, wordsOf(q), (done, total, found) => {
+      if (token !== insideToken) return
+      inside = { q, done, total, found: [...found], running: done < total }
+      if (list.isConnected) fillRecent(list, all)
+    }, () => token !== insideToken || !list.isConnected).then((found) => {
+      if (token !== insideToken) return
+      inside = { q, done: inside.total, total: inside.total, found, running: false }
+      if (list.isConnected) fillRecent(list, all)
+    })
+  }, 450)
+}
 function fillRecent(list: HTMLElement, all: Row[]) {
   const ko = lang() === 'ko'
   const hidden = readHidden()
   const used = readUsed()
+  const view = recentView()
   const q = recentQuery.trim().normalize('NFC').toLowerCase()
-  const rows = all.map((r) => ({ ...r, m: Math.max(r.m, used[r.n] ?? 0) }))
-    .filter((r) => (q ? matches(r.n.slice(r.n.lastIndexOf('/') + 1), q) : !(r.n in hidden) || r.m > hidden[r.n])).sort((a, b) => b.m - a.m)
+  const words = wordsOf(q)
+  // 종류별 · 최신순: the documents (not the folders kept for the files they were converted from); 폴더별: everything
+  const scope = view === 'tree' ? all : all.filter((r) => !SOURCE_FOLDERS.has(topOf(r.n)))
+  let rows = scope.map((r) => ({ ...r, m: Math.max(r.m, used[r.n] ?? 0) }))
+    .filter((r) => (q ? matches(r.n.slice(r.n.lastIndexOf('/') + 1), q) : view === 'tree' || !(r.n in hidden) || r.m > hidden[r.n]))
+  const useInside = !!q && insideOn && inside.q === q
+  if (useInside) {
+    const byName = new Map(rows.map((r) => [r.n, r]))
+    for (const f of inside.found) { const r = byName.get(f.n); if (r) r.snip = f.snip; else rows.push({ ...f, m: Math.max(f.m, used[f.n] ?? 0) }) }
+  }
+  rows.sort((a, b) => b.m - a.m)
   list.textContent = ''
+  if (useInside || (q && insideOn && q.replace(/\s+/g, '').length >= 2)) {
+    const st = el('p', 'inside-status')
+    st.textContent = inside.running || inside.q !== q
+      ? (ko ? `문서 내용에서 찾는 중… ${inside.done}/${inside.total || '?'}` : `Searching inside documents… ${inside.done}/${inside.total || '?'}`)
+      : (ko ? `이름이나 내용에 '${recentQuery.trim()}'이(가) 들어간 문서 ${rows.length}개 · 내용은 한글(hwpx) · Word · PowerPoint · Excel에서 찾습니다`
+        : `${rows.length} documents with '${recentQuery.trim()}' in the name or text · text is searched in Hangul (hwpx), Word, PowerPoint and Excel`)
+    list.append(st)
+  }
   if (!rows.length && q) {
+    if (inside.running && useInside) return
     const box = el('div', 'files none'); box.append(el('p', 'empty', ko ? `'${recentQuery.trim()}'이(가) 들어간 문서가 없습니다.` : `No document named like '${recentQuery.trim()}'.`))
     list.append(box); return
   }
@@ -679,7 +716,8 @@ function fillRecent(list: HTMLElement, all: Row[]) {
     const box = el('div', 'files none'); box.append(el('p', 'empty', ko ? '최근 문서가 없습니다. 새로 만들거나 파일을 여세요.' : 'No recent documents. Create one or open a file.'))
     list.append(box); return
   }
-  const groups: Array<[string, Row[]]> = recentView() === 'time'
+  if (view === 'tree') { fillTree(list, rows, !!q, () => fillRecent(list, all)); return }
+  const groups: Array<[string, Row[]]> = view === 'time'
     ? [['', rows]]
     : KIND_ORDER.map((k) => [k, rows.filter((r) => kindOf(r.n) === k)] as [string, Row[]]).filter(([, g]) => g.length)
   for (const [kind, items] of groups) {
@@ -693,10 +731,68 @@ function fillRecent(list: HTMLElement, all: Row[]) {
     for (const r of items) box.append(recentRow(r, () => fillRecent(list, all)))
   }
 }
-function recentRow(r: Row, redraw: () => void): HTMLElement {
+// 폴더별: the AllEditor folder as a tree (folders open and close; what is open is remembered)
+const TREE_OPEN_KEY = 'alleditor.treeOpen'
+const readTreeOpen = (): Record<string, boolean> => { try { return JSON.parse(localStorage.getItem(TREE_OPEN_KEY) || '{}') } catch { return {} } }
+type TreeNode = { name: string; path: string; dirs: Map<string, TreeNode>; files: Row[]; count: number }
+function fillTree(list: HTMLElement, rows: Row[], searching: boolean, redraw: () => void) {
+  const ko = lang() === 'ko'
+  const root: TreeNode = { name: 'AllEditor', path: '', dirs: new Map(), files: [], count: 0 }
+  for (const r of rows) {
+    const parts = r.n.split('/'); let node = root
+    node.count++
+    for (let i = 0; i < parts.length - 1; i++) {
+      const path = parts.slice(0, i + 1).join('/')
+      let next = node.dirs.get(parts[i])
+      if (!next) { next = { name: parts[i], path, dirs: new Map(), files: [], count: 0 }; node.dirs.set(parts[i], next) }
+      node = next; node.count++
+    }
+    node.files.push(r)
+  }
+  const order = (a: TreeNode, b: TreeNode) => {
+    const ia = KIND_FOLDERS.indexOf(a.name), ib = KIND_FOLDERS.indexOf(b.name)
+    if (a.path.includes('/') || b.path.includes('/') || (ia < 0 && ib < 0)) return a.name.localeCompare(b.name, 'ko', { numeric: true })
+    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib)
+  }
+  const open = readTreeOpen()
+  const folderSvg = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>'
+  const filesBox = (files: Row[]) => { const box = el('div', 'files'); for (const r of files) box.append(recentRow(r, redraw, false)); return box }
+  const render = (node: TreeNode, into: HTMLElement) => {
+    for (const d of [...node.dirs.values()].sort(order)) {
+      const sec = el('div', 'tree-node')
+      const head = el('button', 'tree-head'); head.type = 'button'
+      const isOpen = searching || (open[d.path] ?? !d.path.includes('/'))
+      const tw = el('span', 'tree-tw', isOpen ? '▾' : '▸')
+      const ic = el('span', 'tree-ic'); ic.innerHTML = folderSvg
+      const name = el('span', 'tree-name', d.name)
+      if (!d.path.includes('/') && SOURCE_FOLDERS.has(d.name)) name.append(el('span', 'tree-note', ko ? ' 가져온 원본' : ' imported originals'))
+      head.append(tw, ic, name, el('span', 'kind-count', String(d.count)))
+      head.setAttribute('aria-expanded', String(isOpen))
+      const body = el('div', 'tree-body')
+      const fill = () => { if (!body.childElementCount) { render(d, body); if (d.files.length) body.append(filesBox(d.files)) } }
+      if (isOpen) fill(); else body.hidden = true
+      head.onclick = () => {
+        const now = body.hidden
+        if (now) fill()
+        body.hidden = !now; tw.textContent = now ? '▾' : '▸'; head.setAttribute('aria-expanded', String(now))
+        if (!searching) { const o = readTreeOpen(); o[d.path] = now; try { localStorage.setItem(TREE_OPEN_KEY, JSON.stringify(o)) } catch {} }
+      }
+      sec.append(head, body); into.append(sec)
+    }
+  }
+  render(root, list)
+  if (root.files.length) {
+    const head = el('div', 'kind-head'); head.append(el('span', 'kind-name', ko ? 'AllEditor 폴더 맨 위' : 'Top of the AllEditor folder'), el('span', 'kind-count', String(root.files.length)))
+    list.append(head, filesBox(root.files))
+  }
+}
+function recentRow(r: Row, redraw: () => void, removable = true): HTMLElement {
   const ko = lang() === 'ko'
   const row = el('div', 'row'); const b = el('button', 'file')
   const meta = el('span', 'meta'); meta.append(el('span', 'nm', r.n.slice(r.n.lastIndexOf('/') + 1)), el('span', 'sz', [typeName(r.n), r.cloud ? (lang() === 'ko' ? '☁︎ iCloud (열면 내려받음)' : '☁︎ iCloud (downloads when opened)') : fmt(r.size), ago(r.m)].filter(Boolean).join(' · ')))
+  if (r.snip) meta.append(el('span', 'snip', r.snip))
+  // a document below a kind folder's own folders shows where it is
+  if (r.n.split('/').length > 2) meta.append(el('span', 'where', r.n.slice(0, r.n.lastIndexOf('/'))))
   b.append(badge(badgeFor(r.n)), meta); b.onclick = () => openPath(`${DOCS_ROOT}/${r.n}`)
   const rn = el('button', 'ren'); rn.innerHTML = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>'
   rn.setAttribute('aria-label', ko ? '이름 바꾸기' : 'Rename'); rn.title = rn.getAttribute('aria-label')!
@@ -708,7 +804,8 @@ function recentRow(r: Row, redraw: () => void): HTMLElement {
     const h = readHidden(); h[r.n] = Math.max(r.m, Date.now()); writeHidden(h)
     redraw()
   }
-  row.append(b, rn, d)
+  row.append(b, rn)
+  if (removable) row.append(d)
   return row
 }
 
@@ -748,20 +845,32 @@ function renderHome() {
   // were loaded (the same for all), so they are shown only when the device cannot be asked
   let last: Row[] = isTauriOffice() ? [] : memRows()
   const draw = (rows: Row[]) => { last = rows; fillRecent(list, rows) }
-  for (const [v, label] of [['kind', ko ? '종류별' : 'By type'], ['time', ko ? '최신순' : 'Newest']] as const) {
+  for (const [v, label] of [['kind', ko ? '종류별' : 'By type'], ['time', ko ? '최신순' : 'Newest'], ['tree', ko ? '폴더별' : 'Folders']] as const) {
     const btn = el('button', recentView() === v ? 'on' : '', label)
-    btn.onclick = () => { try { localStorage.setItem(RECENT_VIEW_KEY, v) } catch {}; for (const x of seg.children) x.classList.toggle('on', x === btn); fillRecent(list, last) }
+    btn.onclick = () => { try { localStorage.setItem(RECENT_VIEW_KEY, v) } catch {}; for (const x of seg.children) x.classList.toggle('on', x === btn); inside.q = ''; startInside(list, last) }
     seg.append(btn)
   }
   const search = el('input', 'recent-search'); search.type = 'search'
-  search.placeholder = ko ? '문서 이름으로 찾기' : 'Find a document by name'; search.setAttribute('aria-label', search.placeholder)
+  const hint = () => (insideOn ? (ko ? '문서 이름이나 내용으로 찾기' : 'Find by name or text') : (ko ? '문서 이름으로 찾기' : 'Find a document by name'))
+  search.placeholder = hint(); search.setAttribute('aria-label', search.placeholder)
   search.value = recentQuery; search.autocapitalize = 'off'; search.spellcheck = false
-  search.oninput = () => { recentQuery = search.value; fillRecent(list, last) }
-  rhead.append(el('h2', '', ko ? '최근 문서' : 'Recent documents'), search, seg)
+  search.oninput = () => { recentQuery = search.value; fillRecent(list, last); startInside(list, last) }
+  // 내용: look for the words inside the documents too
+  const inBtn = el('button', 'inside-toggle' + (insideOn ? ' on' : ''), ko ? '내용' : 'Text'); inBtn.type = 'button'
+  inBtn.title = ko ? '문서 내용까지 찾기' : 'Search inside documents too'; inBtn.setAttribute('aria-pressed', String(insideOn))
+  inBtn.onclick = () => {
+    insideOn = !insideOn; try { localStorage.setItem(INSIDE_KEY, insideOn ? '1' : '0') } catch {}
+    inBtn.classList.toggle('on', insideOn); inBtn.setAttribute('aria-pressed', String(insideOn))
+    search.placeholder = hint(); search.setAttribute('aria-label', search.placeholder)
+    inside.q = ''; fillRecent(list, last); startInside(list, last)
+  }
+  const sbox = el('div', 'search-box'); sbox.append(search, inBtn)
+  rhead.append(el('h2', '', ko ? '최근 문서' : 'Recent documents'), sbox, seg)
   wrap.append(rhead, list)
   if (!isTauriOffice()) draw(last)
   // documents saved by an editor tab (each tab is its own page) or added in the Files app: ask the device
-  void nativeRows().then((rows) => { if (list.isConnected) draw(rows ?? memRows()) })
+  // every folder (폴더별 and the search look below the kind folders too)
+  void walkAll((n) => !!appFor(n)).then((rows) => { if (list.isConnected) { draw(rows.length || isTauriOffice() ? rows : memRows()); startInside(list, rows) } }, () => { if (list.isConnected) draw(memRows()) })
   wrap.append(creditEl())
 }
 
