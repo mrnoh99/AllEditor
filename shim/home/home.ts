@@ -71,12 +71,29 @@ function addTab(tab: Omit<Tab, 'id'>, focus = true): Tab {
   }
   if (focus) activate(t2.id); else renderBar()
   if (t2.kind === 'app') void trimTabs(t2)
+  if (t2.kind === 'app' && t2.path && onPhone()) void viewFirst(t2)
   return t2
 }
 // iPhone: an editor tab holds a whole document in memory, and iOS ends an app that takes too much of a phone's.
 // At most PHONE_TABS documents stay open; opening another closes the one used longest ago (asking first when it has
 // unsaved changes, as any close does).
 const PHONE_TABS = 3
+/** iPhone: a document opens for reading (the tab's 전체보기, with 편집 as its way out), so a tap into the text does not
+ *  start editing (and the keyboard, and iOS's zoom into small text) before the reader asks for it. As in 이음오피스's
+ *  own mobile app. New documents open for editing. */
+async function viewFirst(x: Tab) {
+  for (let i = 0; i < 60; i++) {
+    await new Promise((r) => setTimeout(r, 500))
+    if (!tabs.includes(x)) return
+    const w = frames.get(x.id)?.contentWindow as any
+    try {
+      if (w?.document?.readyState !== 'complete' || w.document.getElementById('ae-loading') || typeof w.__aeDocPath !== 'function') continue
+    } catch { continue }
+    await new Promise((r) => setTimeout(r, 800)) // the editor settles its first layout
+    w.postMessage({ type: 'ae-viewer', on: true, edit: true }, '*')
+    return
+  }
+}
 const onPhone = () => Math.min(screen.width, screen.height) < 600
 async function trimTabs(keep: Tab) {
   if (!onPhone()) return

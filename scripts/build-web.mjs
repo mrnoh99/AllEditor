@@ -152,6 +152,12 @@ const SOURCE_EDITS = {
      "      host.style.transformOrigin = 'top left'\n      host.style.transform = `scale(${s})`\n      host.style.width = `${w}px`\n      host.style.height = `${h}px`\n      host.style.flex = 'none'\n      host.style.margin = `0 ${w * s - w}px ${h * s - h}px 0`\n    }"],
   ],
   'apps/docs/src/renderer/App.tsx': [
+    // leaving Read Mode (Esc, the viewer's 편집) made the document read as unsaved: tiptap's setEditable reports an
+    // update by default, and every update marks the document changed. Switching editability is no change of the text.
+    ['    editor.setEditable(!readMode && !isProtected)\n', '    editor.setEditable(!readMode && !isProtected, false) // AllEditor: no update, no unsaved mark\n'],
+    // the viewer (전체보기, and the iPhone's view-first opening) shows a document that cannot be edited there; leaving
+    // it still left Word marked unsaved. The viewer clears the mark when the document was clean on entering.
+    ['    const offCheck = window.desktop.onCloseCheck?.(() => {\n', '    ;(window as any).__aeMarkClean = () => { dirtyRef.current = false; anyDirtyRef.current = false }\n    const offCheck = window.desktop.onCloseCheck?.(() => {\n'],
     ["                {Math.round(zoom)}%\n              </button>\n            </div>\n          </footer>",
      "                {Math.round(zoom)}%\n              </button>\n" +
      "              <button\n                className=\"zoom-btn ae-fit-width\"\n                data-tip={lang === 'ko' ? '폭 맞춤' : 'Fit to width'}\n                aria-label={lang === 'ko' ? '폭 맞춤' : 'Fit to width'}\n                disabled={!doc}\n                onClick={() => zoomFit('width')}\n              >\n" +
