@@ -1,7 +1,7 @@
 // memfs-backed `fs` for the in-WebView "main process". Everything under DOCS_ROOT is
 // mirrored to the app's iOS Documents folder (Files app > AllEditor) via the native bridge.
 import { createFsFromVolume, Volume } from 'memfs'
-import { Directory, Filesystem, isNative } from './native-files'
+import { Directory, Filesystem, isNative, readFileBytes, readFileRange, writeFileBytes } from './native-files'
 
 export const DOCS_ROOT = '/Documents'
 export const vol = new Volume()
@@ -42,11 +42,6 @@ function mark(...ps: unknown[]) {
   }
   if (dirty.size && !timer) timer = setTimeout(flush, 250)
 }
-const b64 = (u: Uint8Array) => {
-  let s = ''
-  for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode(...u.subarray(i, i + 0x8000))
-  return btoa(s)
-}
 export async function flush() {
   timer = null
   const paths = [...dirty]; dirty.clear()
@@ -62,8 +57,7 @@ export async function flush() {
   for (const p of paths) {
     try {
       if (fs.existsSync(p) && fs.statSync(p).isFile())
-        await Filesystem.writeFile({ path: rel(p), directory: dirOfRoot(rootOf(p)), recursive: true,
-          data: b64(fs.readFileSync(p)) })
+        await writeFileBytes(rel(p), fs.readFileSync(p) as Uint8Array, dirOfRoot(rootOf(p)))
       // only a path that is really gone is deleted natively: a (re)created directory must never wipe
       // the files already stored in it (mkdirSync marks its path dirty too)
       else if (!fs.existsSync(p)) await Filesystem.deleteFile({ path: rel(p), directory: dirOfRoot(rootOf(p)) }).catch(() => {})
@@ -129,12 +123,11 @@ async function hydrateInner() {
         // A file iCloud has not downloaded yet is listed the same way (cloud) and downloads when it is opened.
         lazy.set(key, { size: f.size ?? 0, mtime: f.mtime ?? 0 })
       } else if ((f.size ?? 0) <= 30e6) {
-        const { data } = await Filesystem.readFile({ path: p, directory })
-        const bin = atob(data as string); const u = new Uint8Array(bin.length)
-        for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i)
+        const u = await readFileBytes(p, directory)
         vol.mkdirSync(key.slice(0, key.lastIndexOf('/')), { recursive: true })
         vol.writeFileSync(key, u)
-      }
+      } else lazy.set(key, { size: f.size ?? 0, mtime: f.mtime ?? 0 }) // the opened document, big: see loadOpenedDocument
+
     }
   }
   const saved = new Set(dirty); await walk(DOCS_ROOT, Directory.Documents, ''); await walk(USER_ROOT, Directory.Support, '')
@@ -179,6 +172,10 @@ async function hydrateInner() {
 // into each of them costs (size of all documents) × (open tabs) of memory, which a large iPad library cannot afford.
 // A page loads at start only the document it opens; the others are listed (name, size, date) until it needs them.
 const lazy = new Map<string, { size: number; mtime: number }>()
+/** big documents read in slices from the device (loadOpenedDocument) */
+const remote = new Set<string>()
+/** a big document read in slices (the PDF editor leaves out what would parse all of it) */
+;(globalThis as any).__aeBigDoc = (p: unknown) => remote.has(npath(p))
 const npath = (p: unknown) => (typeof p === 'string' ? p.replace(/\/+$/, '').normalize('NFC') : '')
 const inVol = (p: string) => { try { vol.statSync(p); return true } catch { return false } }
 const lazyStat = (p: string) => {
@@ -186,13 +183,17 @@ const lazyStat = (p: string) => {
   return { size: m.size, mtimeMs: m.mtime, mtime: t, ctimeMs: m.mtime, ctime: t, birthtimeMs: m.mtime, birthtime: t, atimeMs: m.mtime, atime: t,
     mode: 0o100644, isFile: () => true, isDirectory: () => false, isSymbolicLink: () => false, isFIFO: () => false, isSocket: () => false, isBlockDevice: () => false, isCharacterDevice: () => false }
 }
+/** a file on the device this page lists without its bytes (they load with ensureLoaded when needed) */
+export function listOnly(path: string, size: number, mtime = Date.now()) {
+  const p = npath(path)
+  if (p && !inVol(p)) lazy.set(p, { size, mtime })
+}
 /** loads a listed-only document's bytes from the device (call before reading it) */
 export async function ensureLoaded(path: string) {
   const p = npath(path)
   if (!lazy.has(p) || inVol(p)) { lazy.delete(p); return }
-  const { data } = await Filesystem.readFile({ path: rel(p), directory: dirOfRoot(rootOf(p)) })
-  const bin = atob(data as string); const u = new Uint8Array(bin.length)
-  for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i)
+  remote.delete(p)
+  const u = await readFileBytes(rel(p), dirOfRoot(rootOf(p)))
   vol.mkdirSync(p.slice(0, p.lastIndexOf('/')), { recursive: true }); vol.writeFileSync(p, u) // not a change: no mirror write
   lazy.delete(p)
 }
@@ -201,14 +202,16 @@ export async function ensureLoaded(path: string) {
 export async function loadOpenedDocument(path: string) {
   const p = npath(path)
   if (!p || !native()) return
+  // a big PDF (a 200 MB scan) stays on the device: the PDF editor reads it in 8 MB slices (fs.promises.open below,
+  // read straight from the file), so this page does not hold a whole copy as well; a reader that wants all of it
+  // still gets it (ensureLoaded)
+  if (/\.pdf$/i.test(p) && (lazy.get(p)?.size ?? 0) > 30e6) { remote.add(p); return }
   try { await ensureLoaded(p) } catch (e) { console.warn('[open] lazy load', e) }
   try { if (vol.statSync(p).size > 0) return } catch {}
   const root = rootOf(p); if (!root) return
   for (const name of [rel(p), rel(p).normalize('NFD')]) {
     try {
-      const { data } = await Filesystem.readFile({ path: name, directory: dirOfRoot(root) })
-      const bin = atob(data as string); const u = new Uint8Array(bin.length)
-      for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i)
+      const u = await readFileBytes(name, dirOfRoot(root))
       if (!u.length) continue
       vol.mkdirSync(p.slice(0, p.lastIndexOf('/')), { recursive: true }); vol.writeFileSync(p, u); lazy.delete(p)
       return
@@ -235,6 +238,27 @@ export async function loadOpenedDocument(path: string) {
   // async readers can wait for the bytes
   f.promises.readFile = async (p: any, o?: any) => { if (lazy.has(npath(p))) await ensureLoaded(npath(p)); return prf.call(f.promises, p, o) }
   f.readFile = (p: any, ...a: any[]) => { if (lazy.has(npath(p))) { ensureLoaded(npath(p)).then(() => rf.call(f, p, ...a), (e) => a[a.length - 1]?.(e)); return } return rf.call(f, p, ...a) }
+  // a big document kept on the device (remote): opened for reading, its handle reads each slice from the file itself
+  const pop = f.promises.open
+  f.promises.open = async (p: any, flags?: any, ...rest: any[]) => {
+    const n = npath(p)
+    if (remote.has(n) && lazy.has(n) && !inVol(n) && (flags == null || flags === 'r')) {
+      const where = rel(n), d = dirOfRoot(rootOf(n))
+      return {
+        fd: -1,
+        async read(buf: Uint8Array | { buffer: Uint8Array; offset?: number; length?: number; position?: number }, offset = 0, length?: number, position?: number | null) {
+          if (!(buf instanceof Uint8Array)) { const o = buf; buf = o.buffer; offset = o.offset ?? 0; length = o.length; position = o.position }
+          const len = length ?? (buf as Uint8Array).byteLength - offset
+          const got = await readFileRange(where, Number(position ?? 0), len, d)
+          ;(buf as Uint8Array).set(got, offset)
+          return { bytesRead: got.length, buffer: buf }
+        },
+        async stat() { return lazyStat(n) },
+        async close() {},
+      }
+    }
+    return pop.call(f.promises, p, flags, ...rest)
+  }
 }
 
 export default fs

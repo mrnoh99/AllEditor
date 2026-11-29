@@ -44,6 +44,36 @@ type D = (typeof Directory)[keyof typeof Directory]
 const dir = (d?: string): Dir => (d === 'support' ? 'support' : 'documents')
 /** rename a document inside its folder (Documents) */
 export const nativeRename = (from: string, to: string) => (plugin as any).rename({ path: from.replace(/^\/Documents\/?/, ''), to: to.replace(/^\/Documents\/?/, ''), dir: 'documents' }) as Promise<unknown>
+/** a document's bytes as they are (office.rs AEFiles/readFileRaw): no base64 text or JSON around them, which for a
+ *  200 MB PDF took several times its size in the page's memory at once (more than an iPhone gives a web view) */
+async function rawCall(method: 'readFileRaw' | 'writeFileRaw', path: string, d: Dir, body?: Uint8Array, range?: [number, number]): Promise<Uint8Array> {
+  const q = `?path=${encodeURIComponent(path)}&dir=${d}` + (range ? `&offset=${range[0]}&length=${range[1]}` : '')
+  const r = await fetch(tauriBase() + 'AEFiles/' + method + q, { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: body as BodyInit | undefined })
+  if (!r.ok) { let e = ''; try { e = (await r.json())?.error ?? '' } catch {} throw new Error(e || `AEFiles.${method} failed (${r.status})`) }
+  return new Uint8Array(await r.arrayBuffer())
+}
+const fromB64 = (data: string) => { const bin = atob(data); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u }
+const bytesToB64 = (u: Uint8Array) => { let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode(...u.subarray(i, i + 0x8000)); return btoa(s) }
+/** read a file's bytes (raw; the base64 call when the app has no raw one) */
+export async function readFileBytes(path: string, directory?: string): Promise<Uint8Array> {
+  if (!isTauriOffice()) throw new Error('readFileBytes: needs the iOS app')
+  try { return await rawCall('readFileRaw', path, dir(directory)) } catch (e) {
+    if (!/\((404|405)\)|failed \(/.test(String((e as Error)?.message))) throw e
+    return fromB64((await plugin.readFile({ path, dir: dir(directory) })).data)
+  }
+}
+/** a slice of a file (offset, length) read from the device: a big document is read piece by piece, never whole */
+export async function readFileRange(path: string, offset: number, length: number, directory?: string): Promise<Uint8Array> {
+  return rawCall('readFileRaw', path, dir(directory), undefined, [offset, length])
+}
+/** write a file's bytes (raw; the base64 call when the app has no raw one) */
+export async function writeFileBytes(path: string, bytes: Uint8Array, directory?: string): Promise<void> {
+  if (!isTauriOffice()) throw new Error('writeFileBytes: needs the iOS app')
+  try { await rawCall('writeFileRaw', path, dir(directory), bytes) } catch (e) {
+    if (!/\((404|405)\)|failed \(/.test(String((e as Error)?.message))) throw e
+    await plugin.writeFile({ path, data: bytesToB64(bytes), dir: dir(directory) })
+  }
+}
 export const Filesystem = {
   readFile: (o: { path: string; directory?: D }) => plugin.readFile({ path: o.path, dir: dir(o.directory) }),
   writeFile: (o: { path: string; directory?: D; data: string; recursive?: boolean }) => plugin.writeFile({ path: o.path, data: o.data, dir: dir(o.directory) }),
@@ -74,9 +104,9 @@ export const nativeDirectPrint = (o: { host: string; port?: number; protocol: st
   printPlugin.directPrint({ host: o.host, port: o.port, protocol: o.protocol, data: toB64(o.pdf), jobName: o.jobName, copies: o.copies, sides: o.sides })
 
 // ---- AEShare: iOS share sheet (send a document to Pages / Keynote / Numbers, Files, Mail, …) ----
-interface AEShare { share(o: { name: string; mime: string; data: string }): Promise<unknown> }
+interface AEShare { share(o: { name: string; mime: string; data: string; openIn?: boolean }): Promise<unknown> }
 const sharePlugin = bridge<AEShare>('AEShare')
-export const nativeShare = (name: string, mime: string, bytes: Uint8Array) => sharePlugin.share({ name, mime, data: toB64(bytes) })
+export const nativeShare = (name: string, mime: string, bytes: Uint8Array, openIn = false) => sharePlugin.share({ name, mime, data: toB64(bytes), ...(openIn ? { openIn: true } : {}) })
 
 // ---- AEPick.open: 파일 열기 with the system picker, opening at the AllEditor folder (iCloud Drive › AllEditor) ----
 interface AEPick { open(o: Record<string, never>): Promise<{ canceled?: boolean; name?: string; copied?: boolean }> }

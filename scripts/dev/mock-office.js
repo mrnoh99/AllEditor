@@ -9,6 +9,27 @@ const mime = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/jav
 http.createServer((req, res) => {
   const u = new URL(req.url, 'http://x'); const p = decodeURIComponent(u.pathname)
   res.setHeader('Access-Control-Allow-Origin', '*')
+  // documents as raw bytes (office.rs AEFiles/readFileRaw, writeFileRaw): path and dir in the query
+  if (p === '/__ae/AEFiles/readFileRaw' || p === '/__ae/AEFiles/writeFileRaw') {
+    const chunks = []; req.on('data', (c) => chunks.push(c)); req.on('end', () => {
+      const base = u.searchParams.get('dir') === 'support' ? SUP : DOCS, rel = u.searchParams.get('path') ?? ''
+      let f = path.join(base, rel)
+      if (!fs.existsSync(f)) for (const form of ['NFC', 'NFD']) { const r = f.normalize(form); if (fs.existsSync(r)) { f = r; break } }
+      log.push('AEFiles.' + p.split('/').pop() + ' ' + rel)
+      try {
+        if (p.endsWith('readFileRaw')) {
+          const ph = path.join(path.dirname(f), '.' + path.basename(f) + '.icloud')
+          if (!fs.existsSync(f) && fs.existsSync(ph)) fs.renameSync(ph, f)
+          const off = u.searchParams.get('offset'), len = u.searchParams.get('length')
+          let b
+          if (off != null && len != null) { const fd = fs.openSync(f, 'r'); b = Buffer.alloc(Number(len)); const n = fs.readSync(fd, b, 0, Number(len), Number(off)); fs.closeSync(fd); b = b.subarray(0, n) }
+          else b = fs.readFileSync(f)
+          res.writeHead(200, { 'content-type': 'application/octet-stream' }); res.end(b)
+        } else { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, Buffer.concat(chunks)); res.writeHead(200, { 'content-type': 'application/octet-stream' }); res.end() }
+      } catch (e) { res.writeHead(500, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: String(e.message) })) }
+    })
+    return
+  }
   if (p.startsWith('/__ae/')) {
     let body = ''; req.on('data', (c) => (body += c)); req.on('end', () => {
       const [plugin, method] = p.slice(6).split('/'); const a = body ? JSON.parse(body) : {}
@@ -31,6 +52,8 @@ http.createServer((req, res) => {
         else if (plugin === 'AEAi' && method === 'set') { ai.selected = a.provider; if (a.apiKey !== undefined) ai.keys[a.provider] = a.apiKey; if (a.model) ai.models[a.provider] = a.model; out = { selectedProvider: ai.selected, modelByProvider: ai.models, configuredProviders: Object.fromEntries(Object.keys(ai.keys).map((k) => [k, { hasKey: !!ai.keys[k], models: [] }])) } }
         else if (plugin === 'AEAi' && method === 'export') { const ids = [...new Set([...Object.keys(ai.keys), ...Object.keys(ai.models)])]; out = { provider: ['auto', 'chatgpt'].includes(ai.selected) ? (Object.keys(ai.keys)[0] ?? 'gemini') : ai.selected, providers: Object.fromEntries(ids.map((k) => [k, { apiKey: ai.keys[k] ?? '', model: ai.models[k] ?? '' }])) } }
         else if (plugin === 'AEApp' && method === 'version') out = { version: '1.0.0', build: 'mock' }
+        // 설정 › 문서 저장 위치, and the device's memory (AE_MOCK_MEMORY_GB: a phone of that size; the open-size limit)
+        else if (plugin === 'AEStorage' && method === 'info') out = { kind: 'local', chosen: 'local', path: DOCS, label: 'mock', icloudAvailable: false, ...(process.env.AE_MOCK_MEMORY_GB ? { memory: Number(process.env.AE_MOCK_MEMORY_GB) * 2 ** 30 } : {}) }
         else if (plugin === 'AEPdf') out = { data: Buffer.from('%PDF-1.4 mock').toString('base64') }
         else if (plugin === 'AEPrint') out = { via: 'mock', completed: true }
         // stand-in for the picker: "picks" a file from outside the AllEditor folder (env AE_MOCK_PICK=<path>), copied in

@@ -182,7 +182,9 @@ public final class AllEditorOfficePlugin: Plugin, WKNavigationDelegate {
         let kind = aeStorageChoice() ?? "icloud"
         let shown = current.path.contains("Mobile Documents") && kind != "custom" ? "icloud" : (current.standardizedFileURL == aeLocalDocumentsURL().standardizedFileURL ? "local" : kind)
         invoke.resolve(["kind": shown, "chosen": kind, "path": current.path, "label": storageLabel(shown, current),
-                        "icloudAvailable": FileManager.default.ubiquityIdentityToken != nil])
+                        "icloudAvailable": FileManager.default.ubiquityIdentityToken != nil,
+                        // the device's memory: how big a document this iPhone / iPad can open (home.ts maxOpenBytes)
+                        "memory": Double(ProcessInfo.processInfo.physicalMemory)])
     }
 
     /// Change where the AllEditor folder lives. The setup data (.alleditor: printers …) always comes along; the

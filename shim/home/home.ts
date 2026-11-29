@@ -1,10 +1,10 @@
 // AllEditor shell: Home (files), Settings, and multi-tab hosting of the editor apps (one iframe per tab).
-import fs, { DOCS_ROOT, USER_ROOT, hydrate, flush, ensureLoaded } from '../runtime/fs'
+import fs, { DOCS_ROOT, USER_ROOT, hydrate, flush, ensureLoaded, listOnly } from '../runtime/fs'
 import { AI_PROVIDERS, defaultAiSettings, sanitizeAiSettings } from '@genoffice/ai-provider'
 import { LANGS, tr } from './i18n'
 import { convertIwork, IWORK_EXT } from '../iwork/convert'
 import { getPrinters, setPrinters, restorePrinters, restoreSettings, backupSettings, sendToPrinter, testPdf, type PrinterCfg } from '../runtime/print'
-import { nativeShare, nativeAi, isTauriOffice, nativeAppVersion, nativeRename, nativePickDocument, nativeStorageInfo, nativeSetStorage, Filesystem, Directory, type AiSnapshot } from '../runtime/native-files'
+import { nativeShare, nativeAi, isTauriOffice, nativeAppVersion, nativeRename, nativePickDocument, nativeStorageInfo, nativeSetStorage, Filesystem, Directory, readFileBytes, type AiSnapshot } from '../runtime/native-files'
 import { openExternalUrl } from '../runtime/electron'
 import { typedPath, relName, KIND_FOLDERS } from '../runtime/folders'
 import { installDiag } from '../runtime/diag'
@@ -69,6 +69,7 @@ function addTab(tab: Omit<Tab, 'id'>, focus = true): Tab {
       f.addEventListener('load', () => setTimeout(gone, 300), { once: true }); setTimeout(gone, 20000)
     }
     $('panes').append(f); frames.set(t2.id, f)
+    if (t2.path) watchOpen(t2)
   }
   if (focus) activate(t2.id); else renderBar()
   if (t2.kind === 'app') void trimTabs(t2)
@@ -158,6 +159,63 @@ async function viewFirst(x: Tab) {
   }
 }
 const onPhone = () => Math.min(screen.width, screen.height) < 600
+// ---- documents too big for this device ----
+// iOS ends a web view that takes more than about a third of the device's memory. An editor holds a document a few
+// times over (the PDF editor about 3–4 times its size, the others more, as they parse all of it), so a document over
+// the size below is refused before it opens, with a message, instead of a screen left at "여는 중".
+let deviceMemory = 0
+async function loadDeviceMemory() { try { deviceMemory = Number(((await nativeStorageInfo()) as any)?.memory) || 0 } catch {} }
+function maxOpenBytes(name: string) {
+  const gb = deviceMemory ? deviceMemory / 2 ** 30 : onPhone() ? 4 : 6
+  const budget = Math.max(0.6, gb * 0.35 - 0.45) * 2 ** 30
+  return /\.pdf$/i.test(name) ? budget / 4 : budget / 10
+}
+const mb = (n: number) => Math.round(n / 1048576)
+/** false (and the reason told) when the document is too big to open here */
+function fitsDevice(path: string): boolean {
+  let size = 0
+  try { size = Number(fs.statSync(path).size) || 0 } catch {}
+  const name = path.slice(path.lastIndexOf('/') + 1), max = maxOpenBytes(name)
+  if (!size || size <= max) return true
+  const ko = lang() === 'ko', dev = onPhone() ? 'iPhone' : 'iPad', pdf = /\.pdf$/i.test(name)
+  alert(ko
+    ? `'${name}'(${mb(size)} MB)은(는) 너무 커서 이 ${dev}에서 열 수 없습니다.\n\n이 ${dev}에서 열 수 있는 ${pdf ? 'PDF' : '문서'}는 약 ${mb(max)} MB까지입니다. 파일을 나누거나 줄인 뒤 여세요.`
+    : `'${name}' (${mb(size)} MB) is too big to open on this ${dev}.\n\nThis ${dev} opens ${pdf ? 'PDFs' : 'documents'} up to about ${mb(max)} MB. Split or compress the file first.`)
+  return false
+}
+/** a tab whose document does not show within a while (too big, damaged, or the editor stopped): say so instead of
+ *  leaving "여는 중" on screen, with 닫기 and 계속 기다리기 */
+function watchOpen(x: Tab) {
+  let size = 0
+  try { size = Number(fs.statSync(x.path!).size) || 0 } catch {}
+  const limit = (45 + Math.round(size / 1048576) * 0.4) * 1000
+  const shown = (): boolean => {
+    const w = frames.get(x.id)?.contentWindow as any
+    try {
+      const d: Document = w.document
+      if (d.readyState !== 'complete' || d.getElementById('ae-loading')) return false
+      const docs = [d, ...Array.from(d.querySelectorAll('iframe')).map((f) => { try { return (f as HTMLIFrameElement).contentDocument } catch { return null } })].filter(Boolean) as Document[]
+      return docs.some((k) => k.querySelector('canvas, .ProseMirror, [contenteditable="true"]'))
+    } catch { return false }
+  }
+  const start = Date.now()
+  const tick = setInterval(() => {
+    if (!tabs.includes(x)) { clearInterval(tick); return }
+    if (shown()) { clearInterval(tick); return }
+    if (Date.now() - start < limit) return
+    clearInterval(tick)
+    const ko = lang() === 'ko'
+    const box = el('div', 'pane-fail'); box.dataset.tab = x.id
+    box.append(el('div', 'pf-title', ko ? `'${x.title}'을(를) 열지 못했습니다` : `'${x.title}' did not open`),
+      el('div', 'pf-body', ko ? `파일이 너무 크거나(${mb(size)} MB) 손상되었을 수 있습니다.` : `The file may be too big (${mb(size)} MB) or damaged.`))
+    const row = el('div', 'pf-row')
+    const close = el('button', 'primary', ko ? '닫기' : 'Close'), wait = el('button', '', ko ? '계속 기다리기' : 'Keep waiting')
+    close.onclick = () => { box.remove(); void closeTab(x.id) }
+    wait.onclick = () => { box.remove(); watchOpen(x) }
+    row.append(wait, close); box.append(row); $('panes').append(box)
+    box.hidden = active !== x.id
+  }, 1500)
+}
 /** iPhone: the open document's unsaved state, for the dot beside its name in the header */
 function watchDirty() {
   if (!onPhone()) return
@@ -191,7 +249,7 @@ async function closeTab(id: string) {
   const f = frames.get(id)
   try { await (f?.contentWindow as any)?.__aeFlush?.() } catch {}
   f?.remove(); frames.delete(id)
-  document.querySelector(`.pane-wait[data-tab="${id}"]`)?.remove()
+  document.querySelector(`.pane-wait[data-tab="${id}"]`)?.remove(); document.querySelector(`.pane-fail[data-tab="${id}"]`)?.remove()
   const i = tabs.indexOf(tab); tabs.splice(i, 1)
   if (active === id) activate(tabs[Math.max(0, i - 1)].id); else { renderBar(); saveTabs() }
 }
@@ -342,7 +400,7 @@ function activate(id: string) {
   active = id
   { const t = tabs.find((x) => x.id === id); if (t) t.used = Date.now() }
   for (const [fid, f] of frames) f.hidden = fid !== id
-  for (const ph of Array.from(document.querySelectorAll<HTMLElement>('.pane-wait'))) ph.hidden = ph.dataset.tab !== id
+  for (const ph of Array.from(document.querySelectorAll<HTMLElement>('.pane-wait, .pane-fail'))) ph.hidden = ph.dataset.tab !== id
   const tab = tabs.find((x) => x.id === id)!
   $('homePane').hidden = tab.kind !== 'home'
   $('settingsPane').hidden = tab.kind !== 'settings'
@@ -499,7 +557,8 @@ async function sendDoc(x: Tab) {
   try {
     const bytes: Uint8Array = w?.__aeReadFile ? w.__aeReadFile(path) : new Uint8Array(fs.readFileSync(path))
     const name = path.split('/').pop()!
-    await nativeShare(name, MIME[ext(name)] ?? 'application/octet-stream', bytes)
+    // "Keynote / Pages / Numbers로 보내기": the apps that open the file only (Keynote among a few), not the whole share sheet
+    await nativeShare(name, MIME[ext(name)] ?? 'application/octet-stream', bytes, !!SEND_TARGET[x.app ?? ''])
   } catch (e: any) {
     alert((lang() === 'ko' ? '보내지 못했습니다: ' : 'Could not send: ') + (e?.message ?? e))
   }
@@ -523,6 +582,8 @@ async function openPath(path: string, imported = false) {
   markUsed(relName(path))
   const name = path.split('/').pop()!, app = appFor(name)
   if (!app) { alert(`${t('unsupported')}: ${name}`); return }
+  // an open tab of it comes forward as it is; a new one is not started for a document this device cannot hold
+  if (!tabs.some((x) => x.path && x.path.normalize('NFC') === path.normalize('NFC')) && !fitsDevice(path)) return
   const kind = IWORK_EXT[ext(name)]
   if (!kind) {
     if (imported) await noteImport(path)
@@ -600,12 +661,18 @@ async function openPicked() {
     if (!appFor(r.name)) { alert(`${t('unsupported')}: ${r.name}`); return }
     if (!fs.existsSync(path)) {
       // this page's file list was loaded at start: bring the picked (or copied) file in
-      const { data } = await Filesystem.readFile({ path: r.name, directory: Directory.Documents })
-      const bin = atob(data as string); const u = new Uint8Array(bin.length)
-      for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i)
-      // the copy may sit in a kind folder (Hangul, Word …) this page has not seen yet
-      fs.mkdirSync(path.slice(0, path.lastIndexOf('/')), { recursive: true })
-      fs.writeFileSync(path, u)
+      // a big file (a 200 MB PDF) is only listed here: the tab that opens it reads it itself, and this page loads it
+      // only when it needs the bytes (an iWork conversion); two copies in memory were too much for an iPhone
+      const dir = r.name.includes('/') ? r.name.slice(0, r.name.lastIndexOf('/')) : ''
+      const leaf = r.name.slice(r.name.lastIndexOf('/') + 1)
+      const st = ((await Filesystem.readdir({ path: dir, directory: Directory.Documents }).catch(() => ({ files: [] as any[] }))).files as any[]).find((f) => f.name === leaf || String(f.name).normalize('NFC') === leaf.normalize('NFC'))
+      if (st && Number(st.size) > 30e6) listOnly(path, Number(st.size), Number(st.mtime) || Date.now())
+      else {
+        const u = await readFileBytes(r.name, Directory.Documents)
+        // the copy may sit in a kind folder (Hangul, Word …) this page has not seen yet
+        fs.mkdirSync(path.slice(0, path.lastIndexOf('/')), { recursive: true })
+        fs.writeFileSync(path, u)
+      }
     }
     let opened = path
     // the copy was numbered because a file of that name is there: ask whether it replaces that file
@@ -1181,6 +1248,7 @@ async function boot() {
   installDiag('home')
   installPencilUi()
   watchDirty()
+  void loadDeviceMemory()
   // iPhone: a tap into the Word page (11 pt text shown at about 40 %) made iOS zoom the whole app in, menus and all,
   // until a double tap; the viewport's maximum-scale alone did not stop it. When the app's scale leaves 1, the viewport
   // is set again, which WebKit answers by returning to scale 1 (the native side resets it too, AllEditorDialogs.swift).

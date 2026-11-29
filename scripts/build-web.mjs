@@ -44,6 +44,17 @@ const SOURCE_EDITS = {
     ['  ipcMain.on(HWP_CHANNELS.abortSave, (e) => {\n    pendingSaveByWc.delete(e.sender.id)\n    settleSave(e.sender.id, false)\n',
      '  ipcMain.on(HWP_CHANNELS.abortSave, (e) => {\n    pendingSaveByWc.delete(e.sender.id)\n    if ((globalThis as any).__aeForceHwpx === true) return\n    settleSave(e.sender.id, false)\n'],
   ],
+  'apps/pdf/src/main/pdf-main.ts': [
+    // a big PDF (over 30 MB, read from the device in slices, shim/runtime/fs.ts) is not parsed whole by pdf-lib on
+    // opening, which took several times its size in memory (a 200 MB scan did not open on an iPhone): its saved
+    // static form fills, AI highlight categories and signature list are left out
+    ["    return readAnnotSubjects(await viewDocumentBytes(e.sender.id, path))\n",
+     "    if ((globalThis as any).__aeBigDoc?.(path)) return []\n    return readAnnotSubjects(await viewDocumentBytes(e.sender.id, path))\n"],
+    ["    return readStaticFormFills(await viewDocumentBytes(e.sender.id, path))\n",
+     "    if ((globalThis as any).__aeBigDoc?.(path)) return []\n    return readStaticFormFills(await viewDocumentBytes(e.sender.id, path))\n"],
+    ["        return await readPdfSignatures(await viewDocumentBytes(e.sender.id, path))\n",
+     "        if ((globalThis as any).__aeBigDoc?.(path)) return []\n        return await readPdfSignatures(await viewDocumentBytes(e.sender.id, path))\n"],
+  ],
   'apps/docs/src/main/docs-main.ts': [
     // the archive of opened originals: 500 MB of a desktop disk is too much of an iPad's; 50 MB keeps the recent ones
     ['const ORIGINALS_MAX_BYTES = 500 * 1024 * 1024\n', 'const ORIGINALS_MAX_BYTES = 50 * 1024 * 1024 // AllEditor (iPad): 500 MB on the desktop\n'],

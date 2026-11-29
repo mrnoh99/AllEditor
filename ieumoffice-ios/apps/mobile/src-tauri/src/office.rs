@@ -171,48 +171,69 @@ fn icloud_placeholder(path: &Path) -> Option<std::path::PathBuf> {
     p.exists().then_some(p)
 }
 
-fn files_call<R: Runtime>(app: &AppHandle<R>, method: &str, args: &Value) -> Result<Value, String> {
-    let dir = args.get("dir").and_then(Value::as_str).unwrap_or("documents");
+/// the file an AEFiles call names (its `dir` and `path`), and whether it lives in iCloud Drive
+fn file_target<R: Runtime>(app: &AppHandle<R>, dir: &str, rel: &str) -> Result<(PathBuf, PathBuf, bool), String> {
     let base = storage_root(app, dir);
-    let path = safe_join(&base, args.get("path").and_then(Value::as_str).unwrap_or(""))?;
+    let path = safe_join(&base, rel)?;
     // documents in iCloud Drive (…/Mobile Documents/iCloud~…): changes go through NSFileCoordinator, so iCloud
     // sees each write, rename and delete as one change and never syncs a half-written file
     let coordinated = cfg!(target_os = "ios") && dir == "documents" && base.to_string_lossy().contains("Mobile Documents");
-    match method {
-        "readFile" => {
-            // not downloaded yet: iCloud fetches it now (the Swift side waits under a file coordinator)
-            if coordinated && !path.exists() && icloud_placeholder(&path).is_some() {
-                coordinate(app, "download", None, &path).map_err(|e| format!("Cannot download from iCloud: {e}"))?;
+    Ok((base, path, coordinated))
+}
+
+fn read_bytes<R: Runtime>(app: &AppHandle<R>, path: &Path, coordinated: bool) -> Result<Vec<u8>, String> {
+    // not downloaded yet: iCloud fetches it now (the Swift side waits under a file coordinator)
+    if coordinated && !path.exists() && icloud_placeholder(path).is_some() {
+        coordinate(app, "download", None, path).map_err(|e| format!("Cannot download from iCloud: {e}"))?;
+    }
+    fs::read(path).map_err(|e| format!("Cannot read file: {e}"))
+}
+
+fn read_range<R: Runtime>(app: &AppHandle<R>, path: &Path, coordinated: bool, offset: u64, length: u64) -> Result<Vec<u8>, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    if coordinated && !path.exists() && icloud_placeholder(path).is_some() {
+        coordinate(app, "download", None, path).map_err(|e| format!("Cannot download from iCloud: {e}"))?;
+    }
+    let mut file = fs::File::open(path).map_err(|e| format!("Cannot read file: {e}"))?;
+    file.seek(SeekFrom::Start(offset)).map_err(|e| format!("Cannot read file: {e}"))?;
+    let mut out = Vec::with_capacity(length.min(64 * 1024 * 1024) as usize);
+    file.take(length).read_to_end(&mut out).map_err(|e| format!("Cannot read file: {e}"))?;
+    Ok(out)
+}
+
+fn write_bytes<R: Runtime>(app: &AppHandle<R>, path: &Path, coordinated: bool, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    if coordinated {
+        // iCloud: written aside, then swapped in under a file coordinator (AllEditorOfficePlugin.coordinatedFile)
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let aside = std::env::temp_dir().join(format!("ae-{stamp}-{name}"));
+        fs::write(&aside, bytes).map_err(|e| format!("Cannot write file: {e}"))?;
+        match coordinate(app, "replace", Some(&aside), path) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                let _ = fs::remove_file(&aside);
+                eprintln!("[AllEditor] coordinated write failed, writing directly: {e}");
             }
-            let bytes = fs::read(&path).map_err(|e| format!("Cannot read file: {e}"))?;
-            Ok(json!({ "data": B64.encode(bytes) }))
         }
+    }
+    let tmp = path.with_extension(format!("{}.ae-tmp", path.extension().and_then(|e| e.to_str()).unwrap_or("")));
+    fs::write(&tmp, bytes).map_err(|e| format!("Cannot write file: {e}"))?;
+    fs::rename(&tmp, path).map_err(|e| format!("Cannot write file: {e}"))?;
+    Ok(())
+}
+
+fn files_call<R: Runtime>(app: &AppHandle<R>, method: &str, args: &Value) -> Result<Value, String> {
+    let dir = args.get("dir").and_then(Value::as_str).unwrap_or("documents");
+    let (base, path, coordinated) = file_target(app, dir, args.get("path").and_then(Value::as_str).unwrap_or(""))?;
+    match method {
+        "readFile" => Ok(json!({ "data": B64.encode(read_bytes(app, &path, coordinated)?) })),
         "writeFile" => {
             let data = args.get("data").and_then(Value::as_str).ok_or("Invalid data")?;
             let bytes = B64.decode(data).map_err(|_| "Invalid data".to_string())?;
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-            if coordinated {
-                // iCloud: written aside, then swapped in under a file coordinator (AllEditorOfficePlugin.coordinatedFile)
-                let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let aside = std::env::temp_dir().join(format!("ae-{stamp}-{name}"));
-                fs::write(&aside, &bytes).map_err(|e| format!("Cannot write file: {e}"))?;
-                match coordinate(app, "replace", Some(&aside), &path) {
-                    Ok(()) => return Ok(json!({})),
-                    Err(e) => {
-                        let _ = fs::remove_file(&aside);
-                        eprintln!("[AllEditor] coordinated write failed, writing directly: {e}");
-                    }
-                }
-            }
-            let tmp = path.with_extension(format!(
-                "{}.ae-tmp",
-                path.extension().and_then(|e| e.to_str()).unwrap_or("")
-            ));
-            fs::write(&tmp, &bytes).map_err(|e| format!("Cannot write file: {e}"))?;
-            fs::rename(&tmp, &path).map_err(|e| format!("Cannot write file: {e}"))?;
+            write_bytes(app, &path, coordinated, &bytes)?;
             Ok(json!({}))
         }
         "rename" => {
@@ -302,7 +323,11 @@ fn native_call<R: Runtime>(app: &AppHandle<R>, plugin: &str, method: &str, args:
             let name = args.get("name").and_then(Value::as_str).unwrap_or("document");
             let mime = args.get("mime").and_then(Value::as_str).unwrap_or("application/octet-stream");
             let data = args.get("data").and_then(Value::as_str).ok_or("data missing")?;
-            tauri_plugin_ieum_mobile::share_file_base64(app, name, mime, data)?;
+            if args.get("openIn").and_then(Value::as_bool) == Some(true) {
+                tauri_plugin_ieum_mobile::open_in_file_base64(app, name, mime, data)?;
+            } else {
+                tauri_plugin_ieum_mobile::share_file_base64(app, name, mime, data)?;
+            }
             Ok(json!({}))
         }
         "AEAi" => ai_call(app, method, &args),
@@ -410,6 +435,28 @@ fn handle<R: Runtime>(app: &AppHandle<R>, req: Request<Vec<u8>>) -> Response<Vec
                 .header(header::ACCESS_CONTROL_ALLOW_HEADERS, "content-type")
                 .body(Vec::new())
                 .unwrap_or_else(|_| Response::new(Vec::new()));
+        }
+        // documents as raw bytes (no base64 or JSON around them): a 200 MB PDF read as base64 text needed several
+        // times its size in the page's memory at once, which an iPhone does not give a web view
+        if rest == "AEFiles/readFileRaw" || rest == "AEFiles/writeFileRaw" {
+            let q: std::collections::HashMap<String, String> =
+                url::form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes()).into_owned().collect();
+            let dir = q.get("dir").map(String::as_str).unwrap_or("documents");
+            let result = file_target(app, dir, q.get("path").map(String::as_str).unwrap_or("")).and_then(|(_, path, coordinated)| {
+                if rest == "AEFiles/readFileRaw" {
+                    match (q.get("offset").and_then(|v| v.parse::<u64>().ok()), q.get("length").and_then(|v| v.parse::<u64>().ok())) {
+                        // a slice: a big document is read piece by piece (the PDF editor's 8 MB reads)
+                        (Some(offset), Some(length)) => read_range(app, &path, coordinated, offset, length),
+                        _ => read_bytes(app, &path, coordinated),
+                    }
+                } else {
+                    write_bytes(app, &path, coordinated, req.body()).map(|()| Vec::new())
+                }
+            });
+            return match result {
+                Ok(bytes) => respond(StatusCode::OK, "application/octet-stream", bytes),
+                Err(e) => json_response(Err(e)),
+            };
         }
         let mut parts = rest.splitn(2, '/');
         let plugin = parts.next().unwrap_or("");

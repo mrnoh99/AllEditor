@@ -3,7 +3,7 @@
 // sent anywhere and nothing is saved: the text of a document is kept in memory while the app runs.
 import JSZip from 'jszip'
 import fs, { DOCS_ROOT } from '../runtime/fs'
-import { isTauriOffice, Filesystem, Directory } from '../runtime/native-files'
+import { isTauriOffice, Filesystem, Directory, readFileBytes } from '../runtime/native-files'
 
 export type Row = { n: string; size: number; m: number; cloud?: boolean; snip?: string }
 
@@ -72,8 +72,7 @@ function xmlText(xml: string, kind: string): string {
 const cache = new Map<string, string>()
 async function bytesOf(rel: string): Promise<Uint8Array> {
   if (isTauriOffice()) {
-    const { data } = await Filesystem.readFile({ path: rel, directory: Directory.Documents })
-    return Uint8Array.from(atob(data), (c) => c.charCodeAt(0))
+    return readFileBytes(rel, Directory.Documents)
   }
   return fs.readFileSync(`${DOCS_ROOT}/${rel}`) as Uint8Array
 }
