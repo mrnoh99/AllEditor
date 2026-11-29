@@ -1318,6 +1318,12 @@ async function boot() {
       }
     }
   })
+  // Apple Pencil double tap (AllEditorDialogs.swift AEPencilTap): to the open document's page (the PDF editor's
+  // pen layer switches pen ⇄ eraser)
+  window.addEventListener('ae-pencil-tap', (e) => {
+    const x = tabs.find((t) => t.id === active)
+    if (x?.kind === 'app') frames.get(x.id)?.contentWindow?.postMessage({ type: 'ae-pencil-tap', action: (e as CustomEvent).detail }, '*')
+  })
   if (EMBED) toHost({ type: 'ae-office-ready' })
   window.addEventListener('pagehide', () => { void flush() })
   document.addEventListener('visibilitychange', () => { if (document.hidden) void flush() })

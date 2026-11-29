@@ -6,6 +6,8 @@
 //  - touching a page with the Pencil while no tool is armed arms the ink tool (like Notes / Files markup)
 //  - an eraser button below the pen: the Pencil or a finger rubbed over strokes deletes them; while writing, a
 //    finger tap on a stroke deletes that stroke
+//  - a highlighter button between them: drawn over text, the text gets a real highlight (the editor's own, in the
+//    color of its selection bar); anywhere else (a scanned page) the stroke is a wide see-through marker line
 // iOS reports a Pencil touch as Touch.touchType === 'stylus' and a pointer event as pointerType 'pen'.
 
 const KO = () => { try { return (JSON.parse(localStorage.getItem('alleditor.settings') || '{}').language ?? 'ko') !== 'en' } catch { return true } }
@@ -40,6 +42,14 @@ const CSS = `
   display:flex;align-items:center;justify-content:center;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);
   touch-action:manipulation;-webkit-tap-highlight-color:transparent;padding:0}
 #ae-eraser.on{background:#ff9500;border-color:#ff9500}
+#ae-hl{position:fixed;z-index:1500;right:calc(env(safe-area-inset-right,0px) + 12px);top:calc(50% - 22px);
+  width:44px;height:44px;border-radius:22px;border:1px solid rgba(128,128,128,.4);background:rgba(120,120,128,.55);color:#fff;
+  display:flex;align-items:center;justify-content:center;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);
+  touch-action:manipulation;-webkit-tap-highlight-color:transparent;padding:0}
+#ae-hl.on{background:#f5c400;border-color:#f5c400;color:#222}
+/* on the iPad the ribbon holds the tools (홈 / 주석 › 형광펜 · 펜 · 지우개): no floating buttons over the page */
+html:not([data-device='phone']) #ae-pen,html:not([data-device='phone']) #ae-hl,html:not([data-device='phone']) #ae-eraser{display:none !important}
+.ae-rb-tool .rb-big-icon svg{width:22px;height:22px}
 html.ae-erasing .pdf-scroll{cursor:cell}
 html.ae-erasing .pdf-scroll .textLayer{pointer-events:none}
 html.ae-pencil .pdf-draw-active{touch-action:pan-x pan-y pinch-zoom !important}
@@ -47,6 +57,7 @@ html.ae-pencil .pdf-draw-active{touch-action:pan-x pan-y pinch-zoom !important}
 html.ae-erasing .pdf-toast,html.ae-quiet-erase .pdf-toast{display:none !important}
 `
 const ERASER_SVG = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m7 21-4.3-4.3a1 1 0 0 1 0-1.4l9.6-9.6a1 1 0 0 1 1.4 0l5.6 5.6a1 1 0 0 1 0 1.4L13 21"/><path d="M22 21H7"/><path d="m5 11 9 9"/></svg>'
+const HL_SVG = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/></svg>'
 const PEN_SVG = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>'
 
 
@@ -100,6 +111,11 @@ async function eraseAt(x: number, y: number, rub?: string): Promise<boolean> {
   }
   // a line, box or ellipse goes whole; while rubbing, a pen stroke (an svg polyline) never does (its pieces stay)
   if (!done) done = await eraseOnce(x, y, !!rub)
+  // a text highlight (the highlighter's, or one made from a selection) under the eraser goes whole
+  if (!done && !erasing) {
+    const hl = (window as any).__aeEraseHighlightAt as ((x: number, y: number) => Promise<boolean>) | undefined
+    if (hl) { erasing = true; try { done = await hl(x, y) } catch { done = false } finally { erasing = false } }
+  }
   if (done && !bigDoc()) saveSoon()
   return done
 }
@@ -132,6 +148,60 @@ async function eraseOnce(x: number, y: number, noInk = false): Promise<boolean> 
     if (wasArmed) setInk(true)
     return !!g
   } finally { erasing = false }
+}
+
+// ---- the highlighter: the ink tool with a wide see-through stroke (DrawLayer.tsx reads __aeHighlighter) ----
+let hlOn = false, hlSince = 0
+function setHighlighter(on: boolean) {
+  hlOn = on; hlSince = Date.now()
+  document.body?.classList.toggle('ae-hl-on', on) // a class change: the buttons redraw (their observer)
+  const g = window as any
+  if (on) {
+    const c = (() => { try { return g.__aeHighlightColor?.() } catch { return null } })()
+    g.__aeHighlighter = { color: Array.isArray(c) && c.length >= 3 ? c : [1, 0.87, 0.35], width: 14, opacity: 0.35 }
+  } else delete g.__aeHighlighter
+}
+/** a highlighter stroke drawn over text: that text gets the editor's own highlight; false leaves it a marker line */
+;(window as any).__aeHighlightText = (pts: number[][]): boolean => {
+  if (!hlOn || pts.length < 2) return false
+  const pageEl = document.elementsFromPoint(pts[0][0], pts[0][1]).find((n) => (n as HTMLElement).classList?.contains('pdf-page'))
+  if (!pageEl) return false
+  const textOf = (sp: Element) => [...sp.childNodes].find((n) => n.nodeType === 3) as Text | undefined
+  const spans = [...pageEl.querySelectorAll<HTMLElement>('.textLayer span')].filter((sp) => textOf(sp)?.data.trim())
+  if (!spans.length) return false
+  const inside = (sp: HTMLElement, [x, y]: number[]) => { const r = sp.getBoundingClientRect(), pad = r.height * 0.35; return x >= r.left - 2 && x <= r.right + 2 && y >= r.top - pad && y <= r.bottom + pad }
+  const hit = spans.filter((sp) => pts.some((p) => inside(sp, p)))
+  // mostly over text (a stroke on a scan, or past the end of a line, stays a marker line)
+  const over = pts.filter((p) => hit.some((sp) => inside(sp, p))).length
+  if (!hit.length || over < pts.length * 0.6) return false
+  const first = hit[0], last = hit[hit.length - 1]
+  // the character under an x on a span's line (start: the first one reaching x; end: just past the last one before x)
+  const charAt = (sp: HTMLElement, x: number, end: boolean) => {
+    const t = textOf(sp)!, r = document.createRange()
+    let k = end ? 0 : t.length
+    for (let i = 0; i < t.length; i++) {
+      r.setStart(t, i); r.setEnd(t, i + 1)
+      const b = r.getBoundingClientRect()
+      if (!end && b.right > x) { k = i; break }
+      if (end && b.left < x) k = i + 1
+    }
+    return k
+  }
+  const xs = (sp: HTMLElement) => pts.filter((p) => inside(sp, p)).map((p) => p[0])
+  const range = document.createRange()
+  range.setStart(textOf(first)!, charAt(first, Math.min(...xs(first)), false))
+  range.setEnd(textOf(last)!, charAt(last, Math.max(...xs(last)), true))
+  if (range.collapsed) return false
+  const sel = getSelection(); if (!sel) return false
+  sel.removeAllRanges(); sel.addRange(range)
+  let done: unknown = null
+  try {
+    done = (window as any).__aeApplyHighlight?.()
+    // over text already highlighted the editor takes the highlight off: drawing over it keeps it
+    if (done === 'removed') done = (window as any).__aeApplyHighlight?.()
+  } catch { done = null }
+  sel.removeAllRanges()
+  return !!done
 }
 
 let eraserOn = false
@@ -168,7 +238,7 @@ export function installPdfPencil() {
     e.stopPropagation(); e.preventDefault()
     const x = e.clientX, y = e.clientY
     if (last) {
-      const n = Math.min(40, Math.floor(Math.hypot(x - last[0], y - last[1]) / 6))
+      const n = Math.min(20, Math.floor(Math.hypot(x - last[0], y - last[1]) / 8))
       for (let k = 1; k <= n; k++) queue.push([last[0] + ((x - last[0]) * k) / (n + 1), last[1] + ((y - last[1]) * k) / (n + 1)])
     }
     queue.push([x, y]); last = [x, y]
@@ -196,8 +266,49 @@ export function installPdfPencil() {
     const style = document.createElement('style'); style.textContent = CSS; document.head.appendChild(style)
     const b = document.createElement('button')
     b.id = 'ae-pen'; b.type = 'button'; b.innerHTML = PEN_SVG; b.hidden = true
-    b.onclick = () => setInk(!inkArmed())
+    // the pen: from the highlighter it switches to the pen (the tool stays armed)
+    const penClick = () => { if (eraserOn) setEraser(false); if (hlOn) { setHighlighter(false); if (!inkArmed()) setInk(true) } else setInk(!inkArmed()) }
+    const hlClick = () => {
+      if (hlOn && inkArmed()) { setHighlighter(false); setInk(false); return }
+      if (eraserOn) setEraser(false)
+      setHighlighter(true); setInk(true)
+    }
+    b.onclick = penClick
     document.body.appendChild(b)
+    const hb = document.createElement('button')
+    hb.id = 'ae-hl'; hb.type = 'button'; hb.innerHTML = HL_SVG; hb.hidden = true
+    hb.onclick = hlClick
+    document.body.appendChild(hb)
+    // the ribbon's 형광펜 (홈 and 주석): with text selected it highlights that text (the editor's own); with none it is
+    // the Pencil highlighter (App.tsx edit)
+    ;(window as any).__aeHighlighterClick = (): boolean => {
+      const sel = getSelection()
+      if (sel && !sel.isCollapsed && sel.toString().trim()) return false
+      hlClick()
+      return true
+    }
+    // 펜 and 지우개 beside the ribbon's 형광펜
+    const ribbonButton = (cls: string, svg: string, ko: string, en: string, run: () => void) => {
+      const x = document.createElement('button')
+      x.type = 'button'; x.className = `rb-big ae-rb-tool ${cls}`
+      x.innerHTML = `<span class="rb-big-icon">${svg}</span><span>${KO() ? ko : en}</span>`
+      x.dataset.tip = KO() ? ko : en
+      x.addEventListener('mousedown', (e) => e.preventDefault())
+      x.onclick = run
+      return x
+    }
+    const placeRibbon = () => {
+      for (const wrap of document.querySelectorAll<HTMLElement>('.rb-highlight-drop-wrap')) {
+        let pen = wrap.nextElementSibling as HTMLElement | null
+        if (!pen?.classList.contains('ae-rb-pen')) { pen = ribbonButton('ae-rb-pen', PEN_SVG, '펜', 'Pen', penClick); wrap.after(pen) }
+        let era = pen.nextElementSibling as HTMLElement | null
+        if (!era?.classList.contains('ae-rb-eraser')) { era = ribbonButton('ae-rb-eraser', ERASER_SVG, '지우개', 'Eraser', () => setEraser(!eraserOn)); pen.after(era) }
+        const armed = inkArmed()
+        pen.classList.toggle('active', armed && !hlOn)
+        era.classList.toggle('active', eraserOn)
+        wrap.querySelector('.rb-highlight-main')?.classList.toggle('active', armed && hlOn)
+      }
+    }
     const er = document.createElement('button')
     er.id = 'ae-eraser'; er.type = 'button'; er.innerHTML = ERASER_SVG; er.hidden = true
     er.onclick = () => setEraser(!eraserOn)
@@ -207,7 +318,13 @@ export function installPdfPencil() {
       const hasDoc = !!document.querySelector('.pdf-scroll')
       b.hidden = !hasDoc
       const on = inkArmed()
-      b.classList.toggle('on', on)
+      // the tool disarmed elsewhere (Esc, another tool): the highlighter is off too
+      if (!on && hlOn && Date.now() - hlSince > 1500) setHighlighter(false)
+      b.classList.toggle('on', on && !hlOn)
+      hb.hidden = !hasDoc
+      hb.classList.toggle('on', on && hlOn)
+      hb.setAttribute('aria-label', hlOn && on ? (KO() ? "형광펜 끄기" : "Highlighter off") : (KO() ? "형광펜 (글자 위에 그으면 형광 표시)" : "Highlighter (draw over text)"))
+      hb.setAttribute('aria-pressed', String(on && hlOn))
       const ko = KO()
       b.setAttribute('aria-label', on ? (ko ? '펜 끄기' : 'Pen off') : (ko ? '펜으로 쓰기' : 'Write with the pen'))
       b.setAttribute('aria-pressed', String(on))
@@ -216,6 +333,7 @@ export function installPdfPencil() {
       er.classList.toggle('on', eraserOn)
       er.setAttribute('aria-label', eraserOn ? (ko ? '지우개 끄기' : 'Eraser off') : (ko ? '지우개 (선을 문질러 지우기)' : 'Eraser (rub out strokes)'))
       er.setAttribute('aria-pressed', String(eraserOn))
+      placeRibbon()
     }
     let raf = 0
     new MutationObserver(() => { cancelAnimationFrame(raf); raf = requestAnimationFrame(sync) })
@@ -286,4 +404,19 @@ export function installPdfPencil() {
     if (pencilSeen || (penPointer !== null && e.pointerId !== penPointer)) e.stopPropagation()
   }
   for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'] as const) window.addEventListener(type, gate, true)
+
+  // Apple Pencil double tap (home.ts passes it on): the eraser, and back to the tool used before it (pen or
+  // highlighter), as Notes does
+  let beforeEraser: 'pen' | 'hl' = 'pen'
+  addEventListener('message', (e) => {
+    if ((e.data as { type?: string } | null)?.type !== 'ae-pencil-tap' || !document.querySelector('.pdf-scroll')) return
+    if (eraserOn) {
+      setEraser(false)
+      if (beforeEraser === 'hl') setHighlighter(true)
+      setInk(true)
+    } else {
+      beforeEraser = hlOn && inkArmed() ? 'hl' : 'pen'
+      setEraser(true)
+    }
+  })
 }

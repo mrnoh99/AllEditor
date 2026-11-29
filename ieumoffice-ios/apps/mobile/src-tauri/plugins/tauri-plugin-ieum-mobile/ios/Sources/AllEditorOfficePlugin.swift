@@ -47,6 +47,7 @@ public final class AllEditorOfficePlugin: Plugin, WKNavigationDelegate {
         aeLockWebViewScroll(webview) // the keyboard never pushes the app off the top of the screen
         aeKeepWebViewFilling(webview) // the web view follows the window's size (AllEditorDialogs.swift)
         aeInstallScribbleGate(webview) // pencil handwriting only on document text, not on toolbar fields
+        aeInstallPencilTap(webview) // Apple Pencil double tap: pen ⇄ eraser in the PDF editor
         aeSetupICloudDocuments()
     }
 
