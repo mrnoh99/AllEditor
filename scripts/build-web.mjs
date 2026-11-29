@@ -10,7 +10,7 @@ import { bundleRuntime } from './runtime-bundle.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const REPO = 'https://github.com/pblsketch/ieumoffice' // 이음오피스 (박준일), Apache-2.0 — same pin as ieumoffice-ios/
-const PINNED = 'ad22c056a9d217f11079a4dc30df12ccf233f8d3'
+const PINNED = 'c2013b5fddde6c0fb5591a2a37729618a23074b1' // 2026-11-28 (was ad22c056a, 2026-11-25)
 const upstream = process.env.UPSTREAM_DIR ?? join(root, '.upstream-ieum')
 const APPS = (process.env.APPS ?? 'docs,slides,sheets,pdf,hwp').split(',') // renderer apps to bundle
 const run = (cmd, args, cwd) => execFileSync(cmd, args, { cwd, stdio: 'inherit' })
@@ -291,13 +291,18 @@ RUNTIMES.hwp = {
   preload: PRINT_WASM,
 }
 function prepareHwpStudio() {
-  const ieumIos = join(root, 'ieumoffice-ios')
-  run('npm', ['run', 'studio', '-w', '@genoffice/hwp'], ieumIos)
-  // the HWP renderer's own SDK patch (sdk-scheme) must allow office:// too: use AllEditor's patch list
-  cpSync(join(ieumIos, 'apps/hwp/scripts/rhwp-patches.mjs'), join(upstream, 'apps/hwp/scripts/rhwp-patches.mjs'))
-  const dst = join(upstream, 'apps/hwp/public/studio')
-  rmSync(dst, { recursive: true, force: true })
-  cpSync(join(ieumIos, 'apps/hwp/public/studio'), dst, { recursive: true })
+  // the studio is built from the same 이음오피스 checkout as the 한글 tab around it (their bridge must match), with
+  // AllEditor's overlay on top (shim/hwp-studio/README.md)
+  const overlay = join(root, 'shim/hwp-studio'), hwp = join(upstream, 'apps/hwp')
+  for (const [f, to] of [['rhwp-patches.mjs', 'scripts'], ['build-studio.mjs', 'scripts'], ['agent-plugin.mjs', 'studio-plugin'], ['ribbon.mjs', 'studio-plugin']]) {
+    cpSync(join(overlay, f), join(hwp, to, f))
+  }
+  // rhwp's source for the studio: reuse the copy already downloaded for the iOS app when the checkout has none
+  const cache = 'node_modules/.cache/rhwp-studio'
+  if (!existsSync(join(hwp, cache)) && existsSync(join(root, 'ieumoffice-ios/apps/hwp', cache))) {
+    cpSync(join(root, 'ieumoffice-ios/apps/hwp', cache), join(hwp, cache), { recursive: true })
+  }
+  run('npm', ['run', 'studio', '-w', '@genoffice/hwp'], upstream)
 }
 // bundled fonts: the folder the 한글 editor reads its font files from (studio/fonts); every editor shares it
 function copyBundledFonts(studioDir) {
