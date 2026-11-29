@@ -56,5 +56,19 @@ export function traceInput(doc: Document, where: string) {
     const usual = (ie.inputType === 'insertText' && n <= 1) || ie.inputType === 'deleteContentBackward' || ie.inputType === 'insertCompositionText'
     if (!usual) keep(`beforeinput ${ie.inputType} ${n}자${ie.isComposing ? ' (조합 중)' : ''}${e.defaultPrevented ? ' (막힘)' : ''} (${tag(e.target)})`)
   }, true)
-  doc.addEventListener('focusout', (e) => { if (field(e.target) && traced > 0 && traced < 40) keep(`focusout (${tag(e.target)})`) }, true)
+  // focus leaving a field, and the window losing focus or the keyboard area changing, right after a field got it
+  // (dictation that starts and stops at once: what interrupted it)
+  let focusedAt = 0
+  doc.addEventListener('focusin', (e) => { if (field(e.target)) focusedAt = Date.now() }, true)
+  const recent = () => focusedAt && Date.now() - focusedAt < 60000
+  doc.addEventListener('focusout', (e) => { if (field(e.target) && recent()) keep(`focusout (${tag(e.target)}) → ${tag((e as FocusEvent).relatedTarget)}`) }, true)
+  const win = doc.defaultView
+  win?.addEventListener('blur', () => { if (recent()) keep('창 포커스 잃음') })
+  win?.addEventListener('focus', () => { if (recent()) keep('창 포커스 돌아옴') })
+  let lastH = 0
+  win?.visualViewport?.addEventListener('resize', () => {
+    const h = Math.round(win.visualViewport!.height)
+    if (recent() && Math.abs(h - lastH) > 40) keep(`화면 높이 ${lastH} → ${h}`)
+    lastH = h
+  })
 }
