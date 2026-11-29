@@ -45,6 +45,12 @@ const SOURCE_EDITS = {
      '  ipcMain.on(HWP_CHANNELS.abortSave, (e) => {\n    pendingSaveByWc.delete(e.sender.id)\n    if ((globalThis as any).__aeForceHwpx === true) return\n    settleSave(e.sender.id, false)\n'],
   ],
   'apps/pdf/src/main/pdf-main.ts': [
+    ["  savePdfToPath,\n",
+     "  savePdfToPath,\n  aeAppendSave,\n"],
+    ["            : savePdfToPath(path, target, request),",
+     "            : // [AllEditor] a big PDF's annotations go at the end of the file (shim/runtime/pdf-append.ts)\n              (target === path ? aeAppendSave(path, request) : Promise.resolve(false)).then((appended) =>\n                appended ? { skippedTextEdits: [], skippedTextInserts: [], skippedImageEdits: [] } : savePdfToPath(path, target, request)),"],
+    ["  const state = await recordDiskState(path, read)",
+     "  // [AllEditor] a big PDF read in slices is not read whole again for its hash: its record is its size and time\n  const state = await recordDiskState(path, read ?? ((globalThis as any).__aeBigDoc?.(path) ? `ae-big-${Date.now()}` : undefined))"],
     // a big PDF (over 30 MB, read from the device in slices, shim/runtime/fs.ts) is not parsed whole by pdf-lib on
     // opening, which took several times its size in memory (a 200 MB scan did not open on an iPhone): its saved
     // static form fills, AI highlight categories and signature list are left out
@@ -71,6 +77,8 @@ const SOURCE_EDITS = {
      "              key={d.id}\n              data-ae-id={d.id}\n              className={`pdf-draw-shape${d.id === selectedId ? ' pdf-draw-selected' : ''}`}\n"],
   ],
   'apps/pdf/src/main/save-pdf.ts': [
+    ["export async function savePdfToPath(",
+     "/** [AllEditor] a big PDF's save that only adds or removes annotations, appended to the file as an incremental update\n *  (shim/runtime/pdf-append.ts); false when it needs the full save below */\nexport async function aeAppendSave(path: string, request: SavePdfRequest): Promise<boolean> {\n  const append = (globalThis as any).__aePdfAppend\n  if (typeof append !== 'function') return false\n  return append(path, request, (pdfDoc: any, pageOf: (i: number) => any) => {\n    const author = request.annotationAuthor || DEFAULT_ANNOT_AUTHOR\n    for (const m of request.markups) {\n      const page = pageOf(m.pageIndex)\n      if (page && validMarkup(m)) addMarkup(pdfDoc, page, m, author)\n    }\n    const noteRefs = new Map<string, PDFRef>()\n    for (const d of request.drawings ?? []) {\n      const page = pageOf(d.pageIndex)\n      if (page) addDrawing(pdfDoc, page, d, noteRefs, undefined, author)\n    }\n  })\n}\n\nexport async function savePdfToPath("],
     ["  const ap = pdfDoc.context.stream(ops.join('\\n'), {\n    Type: 'XObject',\n    Subtype: 'Form',\n    BBox: rect,\n",
      "  // [AllEditor] the highlighter: a see-through pen stroke (CA, multiplied over the page like a marker)\n  const aeOp = d.kind === 'ink' && typeof (d as any).opacity === 'number' && (d as any).opacity < 1 ? ((d as any).opacity as number) : null\n  if (aeOp !== null) ops.unshift('/AEHL gs')\n  const ap = pdfDoc.context.stream(ops.join('\\n'), {\n    Type: 'XObject',\n    Subtype: 'Form',\n    BBox: rect,\n    ...(aeOp !== null ? { Resources: { ExtGState: { AEHL: { Type: 'ExtGState', CA: aeOp, ca: aeOp, BM: 'Multiply' } } } } : {}),\n"],
     ["  if (d.kind === 'ink') annot.set(PDFName.of('InkList'), pdfDoc.context.obj(d.paths))\n",
@@ -371,7 +379,7 @@ const RUNTIMES = {
   sheets: { file: 'sheets-main', imports: 'createSheetsView, registerProjectIpc, queueWorkbookForView, setSheetsNewBlank, markSheetsUnsavedNew, markSheetsUntitledPath',
     tools: "import { blankXlsxBuffer } from '" + upstream + "/packages/xlsx-gateway/src/gateway/csv-import'; import { newBlankSheet } from '" + join(root, 'shim/runtime/sheets-new.ts') + "'",
     code: 'createSheetsView(); registerProjectIpc(); if (open) queueWorkbookForView(webContents, open); else void newBlankSheet({ blankXlsxBuffer, markSheetsUnsavedNew, markSheetsUntitledPath, queueWorkbookForView, setSheetsNewBlank, webContents })' },
-  pdf: { file: 'pdf-main', imports: 'createPdfView', code: 'createPdfView(open); registerAiIpc(); registerProjectIpc(); registerPdfTools(open)', tools: "import { registerPdfTools } from '" + join(root, 'shim/runtime/pdf-tools.ts') + "'; import { registerAiIpc, registerProjectIpc } from '" + upstream + "/apps/docs/src/main/docs-main'",
+  pdf: { file: 'pdf-main', imports: 'createPdfView', code: 'createPdfView(open); registerAiIpc(); registerProjectIpc(); registerPdfTools(open)', tools: "import { registerPdfTools } from '" + join(root, 'shim/runtime/pdf-tools.ts') + "'; import '" + join(root, 'shim/runtime/pdf-append.ts') + "'; import { registerAiIpc, registerProjectIpc } from '" + upstream + "/apps/docs/src/main/docs-main'",
     preload: PRINT_WASM },
 }
 // 한글: the 이음오피스 desktop HWP app (hosts rhwp-studio). The studio is the one built in ieumoffice-ios/ (same

@@ -1,7 +1,7 @@
 // memfs-backed `fs` for the in-WebView "main process". Everything under DOCS_ROOT is
 // mirrored to the app's iOS Documents folder (Files app > AllEditor) via the native bridge.
 import { createFsFromVolume, Volume } from 'memfs'
-import { Directory, Filesystem, isNative, readFileBytes, readFileRange, writeFileBytes } from './native-files'
+import { Directory, Filesystem, appendFileBytes, isNative, readFileBytes, readFileRange, writeFileBytes } from './native-files'
 
 export const DOCS_ROOT = '/Documents'
 export const vol = new Volume()
@@ -183,6 +183,20 @@ const lazyStat = (p: string) => {
   return { size: m.size, mtimeMs: m.mtime, mtime: t, ctimeMs: m.mtime, ctime: t, birthtimeMs: m.mtime, birthtime: t, atimeMs: m.mtime, atime: t,
     mode: 0o100644, isFile: () => true, isDirectory: () => false, isSymbolicLink: () => false, isFIFO: () => false, isSocket: () => false, isBlockDevice: () => false, isCharacterDevice: () => false }
 }
+/** the last big document read whole (wholeRemote), kept for half a minute: a few previews in a row read it once */
+let wholeCache: { path: string; size: number; bytes: Promise<Uint8Array>; timer: any } | null = null
+function wholeRemote(p: string): Promise<Uint8Array> {
+  const size = lazy.get(p)?.size ?? -1
+  if (!wholeCache || wholeCache.path !== p || wholeCache.size !== size) {
+    if (wholeCache) clearTimeout(wholeCache.timer)
+    const bytes = readFileBytes(rel(p), dirOfRoot(rootOf(p)))
+    wholeCache = { path: p, size, bytes, timer: 0 }
+    bytes.catch(() => { if (wholeCache?.bytes === bytes) wholeCache = null })
+  }
+  clearTimeout(wholeCache.timer)
+  wholeCache.timer = setTimeout(() => { wholeCache = null }, 30000)
+  return wholeCache.bytes
+}
 /** a file on the device this page lists without its bytes (they load with ensureLoaded when needed) */
 export function listOnly(path: string, size: number, mtime = Date.now()) {
   const p = npath(path)
@@ -236,7 +250,14 @@ export async function loadOpenedDocument(path: string) {
   f.promises.stat = async (p: any, o?: any) => { const n = npath(p); return lazy.has(n) && !inVol(n) ? lazyStat(n) : pst.call(f.promises, p, o) }
   const prf = f.promises.readFile, rf = f.readFile
   // async readers can wait for the bytes
-  f.promises.readFile = async (p: any, o?: any) => { if (lazy.has(npath(p))) await ensureLoaded(npath(p)); return prf.call(f.promises, p, o) }
+  f.promises.readFile = async (p: any, o?: any) => {
+    const n = npath(p)
+    // a big document kept on the device (the PDF editor's page preview reads all of it): read whole when asked, but
+    // not kept in this page's file system, which would stop the save that appends to it (pdf-append.ts)
+    if (remote.has(n) && lazy.has(n) && !inVol(n) && (o == null || (typeof o === 'object' && !o.encoding))) { const u = await wholeRemote(n); return Buffer.from(u.buffer, u.byteOffset, u.byteLength) }
+    if (lazy.has(n)) await ensureLoaded(n)
+    return prf.call(f.promises, p, o)
+  }
   f.readFile = (p: any, ...a: any[]) => { if (lazy.has(npath(p))) { ensureLoaded(npath(p)).then(() => rf.call(f, p, ...a), (e) => a[a.length - 1]?.(e)); return } return rf.call(f, p, ...a) }
   // a big document kept on the device (remote): opened for reading, its handle reads each slice from the file itself
   const pop = f.promises.open
@@ -258,6 +279,25 @@ export async function loadOpenedDocument(path: string) {
       }
     }
     return pop.call(f.promises, p, flags, ...rest)
+  }
+}
+
+/**
+ * A big document kept on the device (remote), for a save that adds its changes at the end (pdf-append.ts): its
+ * length, and commit(bytes) puts them there; null when the document is not one read in slices.
+ */
+export function remoteAppendTarget(path: string): { size: number; commit(bytes: Uint8Array): Promise<void> } | null {
+  const n = npath(path)
+  if (!native() || !remote.has(n) || !lazy.has(n) || inVol(n)) return null
+  const size = lazy.get(n)!.size
+  return {
+    size,
+    async commit(bytes: Uint8Array) {
+      await appendFileBytes(rel(n), bytes, size, dirOfRoot(rootOf(n)))
+      lazy.set(n, { size: size + bytes.length, mtime: Date.now() })
+      if (wholeCache?.path === n) { clearTimeout(wholeCache.timer); wholeCache = null }
+      docPath = n; docWrites++
+    },
   }
 }
 
