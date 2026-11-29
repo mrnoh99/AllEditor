@@ -107,7 +107,7 @@ function renderPhoneBar(bar: HTMLElement) {
       cur.viewing = v; renderBar()
     }))
     if (!cur.viewing) bar.append(btn('pb-btn', 'Aa', ko ? '리본 펼치기·접기' : 'Show or hide the ribbon', () => w()?.postMessage({ type: 'ae-ribbon', toggle: true }, '*')))
-    const mic = micButton(); if (mic) bar.append(mic)
+    const mic = cur.viewing ? null : micButton(); if (mic) bar.append(mic) // reading: nothing to write into
     bar.append(btn('pb-btn', '⋯', ko ? '문서 메뉴' : 'Document menu', () => phoneDocMenu(cur)))
     return
   }
