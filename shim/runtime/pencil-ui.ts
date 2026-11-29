@@ -1,3 +1,4 @@
+import { traceInput } from './diag'
 // Apple Pencil on the app's menus and toolbars (not the document):
 // - a press on a menu selected its words for copying, as if they were text: the app's chrome is not selectable;
 //   the document, input fields and the AI's answers stay selectable
@@ -47,6 +48,7 @@ function install(doc: Document) {
   const st = doc.createElement('style'); st.id = 'ae-pencil-ui'; st.textContent = CSS
   ;(doc.head ?? doc.documentElement).appendChild(st)
   doc.addEventListener('pointerdown', onPointer as any, true)
+  traceInput(doc, doc === document ? 'page' : 'frame')
 }
 
 /** this page and the same-origin pages inside it (the 한글 editor's studio frame) */

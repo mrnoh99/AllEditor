@@ -35,3 +35,26 @@ export function installDiag(page: string) {
   const ce = console.error.bind(console)
   console.error = (...a: any[]) => { ce(...a); keep('console', a.map((x) => (x instanceof Error ? x.message : typeof x === 'string' ? x : (() => { try { return JSON.stringify(x) } catch { return String(x) } })())).join(' ')) }
 }
+
+/**
+ * 입력 진단 (받아쓰기 등): what the editor's text field receives that ordinary typing does not — composition,
+ * replacement and dictation input, multi-character insertions, focus lost while typing. Only the kind of event and the
+ * number of characters are kept, never the text. At most 40 per page.
+ */
+let traced = 0
+export function traceInput(doc: Document, where: string) {
+  const keep = (m: string) => { if (traced++ < 40) note(`입력 ${where}: ${m}`) }
+  const field = (t: EventTarget | null) => { const el = t as HTMLElement | null; return !!el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' || el.isContentEditable) }
+  const tag = (t: EventTarget | null) => { const el = t as HTMLElement | null; return el ? `${el.tagName.toLowerCase()}${el.id ? '#' + el.id : ''}${el.className && typeof el.className === 'string' ? '.' + el.className.split(' ')[0] : ''}` : '?' }
+  for (const type of ['compositionstart', 'compositionend'] as const) {
+    doc.addEventListener(type, (e) => { if (field(e.target)) keep(`${type} ${(e as CompositionEvent).data?.length ?? 0}자 (${tag(e.target)})`) }, true)
+  }
+  doc.addEventListener('beforeinput', (e) => {
+    const ie = e as InputEvent
+    if (!field(e.target)) return
+    const n = ie.data?.length ?? 0
+    const usual = (ie.inputType === 'insertText' && n <= 1) || ie.inputType === 'deleteContentBackward' || ie.inputType === 'insertCompositionText'
+    if (!usual) keep(`beforeinput ${ie.inputType} ${n}자${ie.isComposing ? ' (조합 중)' : ''}${e.defaultPrevented ? ' (막힘)' : ''} (${tag(e.target)})`)
+  }, true)
+  doc.addEventListener('focusout', (e) => { if (field(e.target) && traced > 0 && traced < 40) keep(`focusout (${tag(e.target)})`) }, true)
+}
