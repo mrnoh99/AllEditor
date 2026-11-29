@@ -388,11 +388,15 @@ export function installPdfPencil() {
       }
     } catch {}
   }
-  let strokes = 0, stroke: { n: number; sum: number; max: number; gap: number; last: number } | null = null
+  let strokes = 0, stroke: { n: number; sum: number; max: number; gap: number; last: number; renders: number } | null = null
+  // a page bitmap replaced (PdfPage.tsx swaps the canvas in when a render finishes): counted while a stroke is drawn
+  let pageRenders = 0
+  new MutationObserver((ms) => { for (const m of ms) if ((m.target as Element).classList?.contains('pdf-page-content') && m.addedNodes.length) pageRenders++ })
+    .observe(document.documentElement, { subtree: true, childList: true })
   const frameWatch = () => { if (!stroke) return; const now = performance.now(); stroke.gap = Math.max(stroke.gap, now - stroke.last); stroke.last = now; requestAnimationFrame(frameWatch) }
   window.addEventListener('pointerdown', (e) => {
     if (e.pointerType !== 'pen' || !inkArmed() || !bigDoc() || strokes >= 12) return
-    stroke = { n: 0, sum: 0, max: 0, gap: 0, last: performance.now() }; requestAnimationFrame(frameWatch)
+    stroke = { n: 0, sum: 0, max: 0, gap: 0, last: performance.now(), renders: pageRenders }; requestAnimationFrame(frameWatch)
   }, true)
   window.addEventListener('pointermove', (e) => {
     if (!stroke || e.pointerType !== 'pen') return
@@ -402,7 +406,13 @@ export function installPdfPencil() {
   window.addEventListener('pointerup', () => {
     if (!stroke) return
     const s = stroke; stroke = null; strokes++
-    if (s.n) note(`펜 획: 이벤트 ${s.n}개, 지연 평균 ${Math.round(s.sum / s.n)} ms · 최대 ${Math.round(s.max)} ms, 화면 멈춤 최대 ${Math.round(s.gap)} ms`)
+    if (!s.n) return
+    // the stroke is added to the document on lifting (one render of the editor): how long until the next frame
+    const t0 = performance.now(), during = pageRenders - s.renders
+    requestAnimationFrame(() => setTimeout(() => {
+      const commit = Math.round(performance.now() - t0)
+      setTimeout(() => note(`펜 획: 이벤트 ${s.n}개, 지연 평균 ${Math.round(s.sum / s.n)} ms · 최대 ${Math.round(s.max)} ms, 화면 멈춤 최대 ${Math.round(s.gap)} ms, 획 끝 처리 ${commit} ms, 페이지 다시 그림 ${during}회 (+1초 ${pageRenders - s.renders - during}회)`), 1000)
+    }, 0))
   }, true)
 
   const start = () => {
