@@ -54,6 +54,11 @@ class Doc {
   private objStreams = new Map<number, { data: Uint8Array; offsets: Map<number, number>; first: number }>()
   constructor(readonly r: Reader, readonly ctx: PDFContext) {}
 
+  /** the index read for the file at this length before (the last save's update is in it): not read again */
+  useCached(c: XrefCache) {
+    for (const [n, e] of c.xref) this.xref.set(n, e)
+    this.trailer = c.trailer; this.lastXref = c.lastXref; this.lastWasStream = c.lastWasStream
+  }
   async load() {
     const tail = latin1(await this.r.bytes(Math.max(0, this.r.size - 2048), 2048))
     const m = /startxref\s+(\d+)\s*%%EOF\s*$/.exec(tail.replace(/[\0\s]+$/, '')) ?? [...tail.matchAll(/startxref\s+(\d+)/g)].pop()
@@ -91,14 +96,15 @@ class Doc {
         }
         const start = Number(sub[1]), count = Number(sub[2])
         pos += sub[0].length
-        const rows = latin1(await this.r.bytes(pos, count * 20))
+        // 20-byte rows "oooooooooo ggggg n\r\n", read as bytes (a big file has hundreds of thousands)
+        const rb = await this.r.bytes(pos, count * 20)
+        const digits = (at: number, len: number) => { let v = 0; for (let k = at; k < at + len; k++) { const c = rb[k]! - 48; if (c < 0 || c > 9) return -1; v = v * 10 + c } return v }
         for (let i = 0; i < count; i++) {
-          const row = rows.slice(i * 20, i * 20 + 20)
-          const e = /^(\d{10}) (\d{5}) ([nf])/.exec(row)
-          if (!e) throw new Error('bad xref row')
+          const b = i * 20, off = digits(b, 10), gen = digits(b + 11, 5), t = rb[b + 17]
+          if (off < 0 || gen < 0 || rb[b + 10] !== 32 || (t !== 110 && t !== 102)) throw new Error('bad xref row')
           const n = start + i
-          if (!this.xref.has(n) && e[3] === 'n') this.xref.set(n, { type: 1, offset: Number(e[1]), gen: Number(e[2]) })
-          else if (!this.xref.has(n)) this.xref.set(n, { type: 1, offset: -1, gen: Number(e[2]) })
+          if (this.xref.has(n)) continue
+          this.xref.set(n, t === 110 ? { type: 1, offset: off, gen } : { type: 1, offset: -1, gen })
         }
         pos += count * 20
       }
@@ -247,6 +253,9 @@ class Doc {
   }
 }
 
+type XrefCache = { key: string; size: number; xref: Map<number, Entry>; trailer: PDFDict; lastXref: number; lastWasStream: boolean }
+let xrefCache: XrefCache | null = null
+
 export type AppendApply = (pdfDoc: { context: PDFContext }, pageOf: (i: number) => unknown) => void
 export type AppendDelete = { pageIndex: number; objNum: number }
 
@@ -254,10 +263,15 @@ export type AppendDelete = { pageIndex: number; objNum: number }
  * The update for one save: the changed and new objects, a cross-reference section for them and the trailer, as the
  * bytes to add at the end of the file; null when the file is not one this can update.
  */
-export async function buildAppend(h: Handle, size: number, pageIndices: number[], deletes: AppendDelete[], apply: AppendApply): Promise<Uint8Array | null> {
+export const appendTimes = { load: 0, build: 0 }
+/** `cacheKey`: the file (its path), whose index is kept for its next save; `done()` after the bytes are written keeps it */
+export async function buildAppend(h: Handle, size: number, pageIndices: number[], deletes: AppendDelete[], apply: AppendApply, cacheKey?: string): Promise<(Uint8Array & { done?: () => void }) | null> {
+  const t0 = performance.now()
   const ctx = PDFContext.create()
   const doc = new Doc(new Reader(h, size), ctx)
-  await doc.load()
+  if (cacheKey && xrefCache?.key === cacheKey && xrefCache.size === size) doc.useCached(xrefCache)
+  else await doc.load()
+  appendTimes.load = performance.now() - t0
   if (doc.trailer.has(PDFName.of('Encrypt'))) return null
   const sizeObj = doc.trailer.get(PDFName.of('Size'))
   if (!(sizeObj instanceof PDFNumber)) return null
@@ -352,9 +366,18 @@ export async function buildAppend(h: Handle, size: number, pageIndices: number[]
     push(ascii(`\nendstream\nendobj\nstartxref\n${xrefAt}\n%%EOF\n`))
   }
   if (pos > 0xffffffff) return null
-  const out = new Uint8Array(pos - size)
+  const out: Uint8Array & { done?: () => void } = new Uint8Array(pos - size)
   let o = 0
   for (const p of parts) { out.set(p, o); o += p.length }
+  appendTimes.build = performance.now() - t0 - appendTimes.load
+  // written: the index of the file as it now is, for the next save (its new objects, the new section and its size)
+  out.done = () => {
+    if (!cacheKey) return
+    for (const [n, e] of offsets) doc.xref.set(n, { type: 1, offset: e.off, gen: e.gen })
+    const trailer = doc.trailer
+    trailer.set(PDFName.of('Size'), PDFNumber.of(doc.lastWasStream ? newSize + 1 : newSize))
+    xrefCache = { key: cacheKey, size: pos, xref: doc.xref, trailer, lastXref: xrefAt, lastWasStream: doc.lastWasStream }
+  }
   return out
 }
 
@@ -364,6 +387,19 @@ export async function buildAppend(h: Handle, size: number, pageIndices: number[]
 const DRAW_KINDS = new Set(['ink', 'rect', 'ellipse', 'line', 'arrow', 'caret', 'polygon', 'note'])
 const DELETE_KINDS = new Set(['ink', 'line', 'square', 'circle', 'polyline', 'polygon', 'highlight', 'underline', 'strikeout', 'squiggly'])
 const empty = (v: unknown) => v == null || (Array.isArray(v) && v.length === 0)
+
+/** what in a request keeps it from being appended (for 진단 정보) */
+function whyNot(q: any): string {
+  const out: string[] = []
+  for (const [k, v] of Object.entries(q ?? {})) {
+    if (['path', 'auto', 'annotationAuthor', 'markups', 'drawings', 'annotDeletes', 'protectionDirty'].includes(k)) continue
+    if (v == null || v === false || v === 'keep' || (Array.isArray(v) && !v.length)) continue
+    out.push(k)
+  }
+  const odd = (q?.drawings ?? []).filter((d: any) => !DRAW_KINDS.has(d.kind) || d.formFieldName || d.replyToSaved || d.replyToLocalId).map((d: any) => 'drawing:' + d.kind)
+  const del = (q?.annotDeletes ?? []).filter((d: any) => !DELETE_KINDS.has(d.subtype)).map((d: any) => 'delete:' + d.subtype)
+  return [...out, ...odd, ...del].join(', ') || '?'
+}
 
 /** whether a save request only adds and removes annotations (what an appended update can hold exactly) */
 export function appendable(q: any): boolean {
@@ -380,23 +416,25 @@ export function appendable(q: any): boolean {
 ;(globalThis as any).__aePdfAppend = async (path: string, request: any, apply: AppendApply): Promise<boolean> => {
   const target = remoteAppendTarget(path)
   if (!target) { if ((globalThis as any).__aeBigDoc?.(path)) note('저장: 큰 파일이 메모리에 올라가 있어 전체 저장'); return false }
-  if (!appendable(request)) { note('저장: 주석 외 변경이 있어 전체 저장'); return false }
+  if (!appendable(request)) { note(`저장: 주석 외 변경이 있어 전체 저장 (${whyNot(request)})`); return false }
   const t0 = Date.now()
   const h: Handle = await (fs as any).promises.open(path, 'r')
   let bytes: Uint8Array | null
   try {
     const pages = [...(request.markups ?? []), ...(request.drawings ?? [])].map((x: any) => Number(x.pageIndex))
-    bytes = await buildAppend(h, target.size, pages, (request.annotDeletes ?? []).map((d: any) => ({ pageIndex: d.pageIndex, objNum: d.objNum })), apply)
+    bytes = await buildAppend(h, target.size, pages, (request.annotDeletes ?? []).map((d: any) => ({ pageIndex: d.pageIndex, objNum: d.objNum })), apply, path)
   } catch (e) {
     console.warn('[pdf append] full save instead:', e)
     note(`저장: 덧붙이기 불가 (${String((e as Error)?.message ?? e).slice(0, 120)}) → 전체 저장`)
     return false
   } finally { await h.close().catch(() => {}) }
   if (!bytes) { console.warn('[pdf append] full save instead'); note('저장: 덧붙이기 불가 → 전체 저장'); return false }
+  const tw = Date.now()
   await target.commit(bytes)
+  bytes.done?.()
   lastAppend = { path, oldSize: target.size, tail: bytes }
   console.info(`[pdf append] ${bytes.length} bytes added in ${Date.now() - t0} ms`)
-  note(`저장: 덧붙이기 ${bytes.length} B, ${Date.now() - t0} ms`)
+  note(`저장: 덧붙이기 ${bytes.length} B, ${Date.now() - t0} ms (목록 읽기 ${Math.round(appendTimes.load)} · 만들기 ${Math.round(appendTimes.build)} · 쓰기 ${Date.now() - tw} ms)`)
   return true
 }
 

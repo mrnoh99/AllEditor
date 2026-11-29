@@ -22,6 +22,8 @@ export function installCloseGuard(app: string) {
   if (app === 'sheets') ipcMain.on('workbook:pending-edits', (_e: any, n: unknown) => { dirty = Number(n) > 0 })
 
   g.__aeDirty = async (): Promise<boolean> => {
+    // held pen strokes (a big PDF) count as changes: they go in, and the editor reports itself changed
+    if (g.__aeFlushInk?.()) await new Promise((r) => setTimeout(r, 150))
     if (app === 'slides') { try { return (await ipcRenderer.invoke('slides:is-dirty')) === true } catch { return false } }
     if (app === 'docs') return new Promise<boolean>((done) => {
       const got = (_e: any, s: any) => { ipcMain.off('docs:close-check-result', got); clearTimeout(t); done(s?.dirty === true) }
@@ -33,7 +35,12 @@ export function installCloseGuard(app: string) {
   }
 
   const ch = SAVE[app]
-  if (ch) g.__aeSave = (): Promise<boolean> => new Promise<boolean>((done) => {
+  if (ch) g.__aeSave = async (): Promise<boolean> => {
+    // a big PDF's pen strokes still held on screen go in first, and the editor shows them before it saves (pdf-pencil.ts)
+    if (g.__aeFlushInk?.()) { dirty = true; await new Promise((r) => setTimeout(r, 200)) }
+    return saveNow()
+  }
+  const saveNow = (): Promise<boolean> => new Promise<boolean>((done) => {
     const got = async (_e: any, ok: unknown) => {
       ipcMain.off(ch[1], got); clearTimeout(t)
       if (ok === true) { try { await flush() } catch {} }

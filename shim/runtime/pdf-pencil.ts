@@ -29,6 +29,7 @@ const onPage = (t: EventTarget | null) => (t instanceof Element ? !!t.closest('.
 
 /** arm or disarm the ink tool through the editor's own ribbon button */
 function setInk(on: boolean) {
+  if (!on) (window as any).__aeFlushInk?.() // strokes still held (a big PDF) go in before the pen is put away
   if (inkArmed() === on) return
   const click = () => { const b = inkButton(); if (b && !b.disabled && inkArmed() !== on) b.click() }
   if (inkButton()) { click(); return }
@@ -268,6 +269,7 @@ function markToast() {
 let eraserOn = false
 let eraserButton: HTMLButtonElement | null = null
 function setEraser(on: boolean) {
+  flushInk()
   eraserOn = on
   document.documentElement.classList.toggle('ae-erasing', on)
   if (!on) (window as any).__aeClearPick?.() // marks picked and not removed are let go
@@ -281,12 +283,54 @@ function setEraser(on: boolean) {
 let lassoOn = false
 let lassoButton: HTMLElement | null = null
 function setLasso(on: boolean) {
+  flushInk()
   lassoOn = on
   document.documentElement.classList.toggle('ae-lassoing', on)
   if (on) { if (eraserOn) setEraser(false); if (inkArmed()) setInk(false) }
   else (window as any).__aeLassoClear?.()
   lassoButton?.classList.toggle('active', on)
 }
+
+// ---- a big PDF: pen strokes wait on screen while the Pencil writes and go into the document together once it rests
+// (DrawLayer.tsx: adding each stroke alone held an iPad for 0.4 s, and the next stroke stalled behind it) ----
+const held: Array<() => void> = []
+let heldTimer = 0
+function flushInk(): number {
+  clearTimeout(heldTimer); heldTimer = 0
+  if (!held.length) return 0
+  const t0 = performance.now(), n = held.length
+  for (const f of held.splice(0)) { try { f() } catch {} }
+  requestAnimationFrame(() => setTimeout(() => note(`펜 획 ${n}개를 한 번에 넣음: ${Math.round(performance.now() - t0)} ms`), 0))
+  return n
+}
+;(window as any).__aeFlushInk = flushInk
+;(window as any).__aeHoldInk = (commit: () => void): boolean => {
+  if (!bigDoc()) return false
+  held.push(commit)
+  clearTimeout(heldTimer)
+  heldTimer = window.setTimeout(flushInk, 1500)
+  return true
+}
+// another stroke postpones it; anything else (a finger, a key, another tool, a save, leaving) puts the strokes in first
+window.addEventListener('pointerdown', (e) => {
+  if (!held.length) return
+  if (e.pointerType === 'pen' && (e.target as Element | null)?.closest?.('.pdf-draw-active')) { clearTimeout(heldTimer); heldTimer = 0; return }
+  flushInk()
+}, true)
+window.addEventListener('pointerup', (e) => { if (held.length && e.pointerType === 'pen' && !heldTimer) heldTimer = window.setTimeout(flushInk, 1500) }, true)
+window.addEventListener('keydown', (e) => {
+  if (!held.length) return
+  // ⌘S with strokes held: they go in, and the save runs once the editor shows them
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+    e.preventDefault(); e.stopImmediatePropagation()
+    flushInk()
+    setTimeout(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: e.key, code: e.code, metaKey: e.metaKey, ctrlKey: e.ctrlKey, shiftKey: e.shiftKey, bubbles: true, cancelable: true })), 200)
+    return
+  }
+  flushInk()
+}, true)
+document.addEventListener('visibilitychange', () => flushInk())
+window.addEventListener('pagehide', () => flushInk())
 
 // ---- the stroke kept: a light smoothing of the Pencil's points (DrawLayer.tsx aeFinish) ----
 ;(window as any).__aeSmooth = (path: number[]): number[] => {

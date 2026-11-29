@@ -68,6 +68,14 @@ export async function bundleRuntime({ upstream, entry, outfile, appendExports = 
         },
       },
       {
+        // one pdf-lib for the editor and AllEditor's own modules (shim/runtime/pdf-append.ts): a shim file found the
+        // repository's own copy first, and objects of one copy were refused by the other ("Expected instance of …")
+        name: 'one-pdf-lib',
+        setup(b) {
+          b.onResolve({ filter: /^pdf-lib$/ }, () => ({ path: join(upstream, 'node_modules/pdf-lib/es/index.js') }))
+        },
+      },
+      {
         name: 'electron+fs',
         setup(b) {
           b.onResolve({ filter: /^(node:)?process$/ }, () => ({ path: rt('process.ts') }))
