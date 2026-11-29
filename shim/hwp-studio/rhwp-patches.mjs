@@ -319,15 +319,46 @@ const PATCHES = {
     find: "  private _isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||\n    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);",
     replace:
       "  private _isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||\n    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);\n" +
-      '  /** [AllEditor] ends the current iOS input run: the next keystroke starts a new one at the caret */\n' +
+      '  /** [AllEditor] the text of the current iOS input run (in the body), for the undo history */\n' +
+      "  private _aeIosRunText = '';\n" +
+      '  /** [AllEditor] ends the current iOS input run: the next keystroke starts a new one at the caret. The run went\n' +
+      '   *  into the document without the undo history (replaceTextAtRaw), so 되돌리기 could not take it back: it is\n' +
+      '   *  recorded now, as the IME path records a finished composition. */\n' +
       '  resetIosInputRun = (): void => {\n' +
       '    if (!this._isIOS) return;\n' +
+      '    const aeAnchor = this._iosAnchor, aeText = this._aeIosRunText;\n' +
+      "    this._aeIosRunText = '';\n" +
+      '    if (aeAnchor && aeText && this._iosLength > 0 && !this.cursor.isInHeaderFooter?.() && !this.cursor.isInFootnote?.()) {\n' +
+      '      try { this.history.recordWithoutExecute(new InsertTextCommand(aeAnchor, aeText), this.wasm); } catch { /* not recorded */ }\n' +
+      '    }\n' +
       '    this._iosAnchor = null;\n' +
       '    this._iosLength = 0;\n' +
       "    this._iosPrevText = '';\n" +
       '    this._iosBeforePageIndex = undefined;\n' +
       "    if (this.textarea) this.textarea.value = '';\n" +
       '  };',
+  },
+  // [AllEditor] iOS undo: the history needs the command class, the run keeps its text, and 되돌리기 first ends the run
+  'studio-ios-undo-import': {
+    file: /[\\/]rhwp-studio[\\/]src[\\/]engine[\\/]input-handler\.ts$/,
+    find: "import { DeleteSelectionCommand, ApplyCharFormatCommand,",
+    replace: "import { InsertTextCommand, DeleteSelectionCommand, ApplyCharFormatCommand,",
+  },
+  'studio-ios-undo-run-text': {
+    file: /[\\/]rhwp-studio[\\/]src[\\/]engine[\\/]input-handler-text\.ts$/,
+    find: '    this.replaceTextAtRaw(this._iosAnchor, this._iosLength, text);\n    this._iosLength = charCount(text);\n',
+    replace: '    this.replaceTextAtRaw(this._iosAnchor, this._iosLength, text);\n    this._iosLength = charCount(text);\n    this._aeIosRunText = text; // [AllEditor] recorded for undo when the run ends\n',
+  },
+  'studio-ios-undo-ends-run': {
+    file: /[\\/]rhwp-studio[\\/]src[\\/]engine[\\/]input-handler\.ts$/,
+    find: "      this.flushDeferredPaginationIfNeeded('before-undo', false);\n",
+    replace: "      this.resetIosInputRun?.(); // [AllEditor] the iOS run being typed goes into the history first\n      this.flushDeferredPaginationIfNeeded('before-undo', false);\n",
+  },
+  'studio-ios-undo-can': {
+    file: /[\\/]rhwp-studio[\\/]src[\\/]engine[\\/]input-handler\.ts$/,
+    find: '  canUndo(): boolean { return this.history.canUndo(); }\n',
+    // [AllEditor] text being typed on iOS (not yet in the history) can be undone too: 되돌리기 is not disabled for it
+    replace: '  canUndo(): boolean { return this.history.canUndo() || (this._isIOS && !!this._aeIosRunText && this._iosLength > 0); }\n',
   },
   'studio-ios-input-run-keys': {
     file: /[\\/]rhwp-studio[\\/]src[\\/]engine[\\/]input-handler-keyboard\.ts$/,
@@ -3348,6 +3379,10 @@ export const STUDIO_PATCHES = /** @type {const} */ ([
   'studio-ios-input-run-state',
   'studio-ios-input-run-keys',
   'studio-ios-input-run-click',
+  'studio-ios-undo-import',
+  'studio-ios-undo-run-text',
+  'studio-ios-undo-ends-run',
+  'studio-ios-undo-can',
   'studio-base-fonts',
   'studio-ribbon',
   'studio-password-flag',
