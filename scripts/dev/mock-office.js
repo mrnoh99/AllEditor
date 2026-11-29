@@ -10,7 +10,7 @@ http.createServer((req, res) => {
   const u = new URL(req.url, 'http://x'); const p = decodeURIComponent(u.pathname)
   res.setHeader('Access-Control-Allow-Origin', '*')
   // documents as raw bytes (office.rs AEFiles/readFileRaw, writeFileRaw): path and dir in the query
-  if (p === '/__ae/AEFiles/readFileRaw' || p === '/__ae/AEFiles/writeFileRaw') {
+  if (p === '/__ae/AEFiles/readFileRaw' || p === '/__ae/AEFiles/writeFileRaw' || p === '/__ae/AEFiles/appendFileRaw') {
     const chunks = []; req.on('data', (c) => chunks.push(c)); req.on('end', () => {
       const base = u.searchParams.get('dir') === 'support' ? SUP : DOCS, rel = u.searchParams.get('path') ?? ''
       let f = path.join(base, rel)
@@ -25,6 +25,10 @@ http.createServer((req, res) => {
           if (off != null && len != null) { const fd = fs.openSync(f, 'r'); b = Buffer.alloc(Number(len)); const n = fs.readSync(fd, b, 0, Number(len), Number(off)); fs.closeSync(fd); b = b.subarray(0, n) }
           else b = fs.readFileSync(f)
           res.writeHead(200, { 'content-type': 'application/octet-stream' }); res.end(b)
+        } else if (p.endsWith('appendFileRaw')) {
+          const at = Number(u.searchParams.get('at')), len = fs.statSync(f).size
+          if (len !== at) throw new Error(`append: the file changed (${len} bytes, expected ${at})`)
+          fs.appendFileSync(f, Buffer.concat(chunks)); res.writeHead(200, { 'content-type': 'application/octet-stream' }); res.end()
         } else { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, Buffer.concat(chunks)); res.writeHead(200, { 'content-type': 'application/octet-stream' }); res.end() }
       } catch (e) { res.writeHead(500, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: String(e.message) })) }
     })

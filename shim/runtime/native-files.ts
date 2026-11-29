@@ -46,8 +46,8 @@ const dir = (d?: string): Dir => (d === 'support' ? 'support' : 'documents')
 export const nativeRename = (from: string, to: string) => (plugin as any).rename({ path: from.replace(/^\/Documents\/?/, ''), to: to.replace(/^\/Documents\/?/, ''), dir: 'documents' }) as Promise<unknown>
 /** a document's bytes as they are (office.rs AEFiles/readFileRaw): no base64 text or JSON around them, which for a
  *  200 MB PDF took several times its size in the page's memory at once (more than an iPhone gives a web view) */
-async function rawCall(method: 'readFileRaw' | 'writeFileRaw', path: string, d: Dir, body?: Uint8Array, range?: [number, number]): Promise<Uint8Array> {
-  const q = `?path=${encodeURIComponent(path)}&dir=${d}` + (range ? `&offset=${range[0]}&length=${range[1]}` : '')
+async function rawCall(method: 'readFileRaw' | 'writeFileRaw' | 'appendFileRaw', path: string, d: Dir, body?: Uint8Array, range?: [number, number], at?: number): Promise<Uint8Array> {
+  const q = `?path=${encodeURIComponent(path)}&dir=${d}` + (range ? `&offset=${range[0]}&length=${range[1]}` : '') + (at != null ? `&at=${at}` : '')
   const r = await fetch(tauriBase() + 'AEFiles/' + method + q, { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: body as BodyInit | undefined })
   if (!r.ok) { let e = ''; try { e = (await r.json())?.error ?? '' } catch {} throw new Error(e || `AEFiles.${method} failed (${r.status})`) }
   return new Uint8Array(await r.arrayBuffer())
@@ -65,6 +65,10 @@ export async function readFileBytes(path: string, directory?: string): Promise<U
 /** a slice of a file (offset, length) read from the device: a big document is read piece by piece, never whole */
 export async function readFileRange(path: string, offset: number, length: number, directory?: string): Promise<Uint8Array> {
   return rawCall('readFileRaw', path, dir(directory), undefined, [offset, length])
+}
+/** bytes added at the end of a file still `at` bytes long (a big PDF's incremental save); refused when the file changed */
+export async function appendFileBytes(path: string, bytes: Uint8Array, at: number, directory?: string): Promise<void> {
+  await rawCall('appendFileRaw', path, dir(directory), bytes, undefined, at)
 }
 /** write a file's bytes (raw; the base64 call when the app has no raw one) */
 export async function writeFileBytes(path: string, bytes: Uint8Array, directory?: string): Promise<void> {

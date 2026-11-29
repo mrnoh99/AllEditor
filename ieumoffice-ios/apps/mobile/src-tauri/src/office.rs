@@ -225,6 +225,44 @@ fn write_bytes<R: Runtime>(app: &AppHandle<R>, path: &Path, coordinated: bool, b
     Ok(())
 }
 
+/// The bytes added at the end of a file that is still `at` bytes long (a changed file is refused, nothing is written).
+/// The file is copied aside first (APFS clones it, no data is copied), the bytes go at the end of the copy, and the
+/// copy then takes the file's place, so a write cut short never leaves half an update in the document.
+fn append_bytes<R: Runtime>(app: &AppHandle<R>, path: &Path, coordinated: bool, at: u64, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let len = fs::metadata(path).map_err(|e| format!("Cannot write file: {e}"))?.len();
+    if len != at {
+        return Err(format!("append: the file changed ({len} bytes, expected {at})"));
+    }
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let aside = if coordinated {
+        std::env::temp_dir().join(format!("ae-{stamp}-{name}"))
+    } else {
+        path.with_file_name(format!(".ae-{stamp}-{name}"))
+    };
+    let done = (|| -> std::io::Result<()> {
+        fs::copy(path, &aside)?;
+        let mut f = fs::OpenOptions::new().append(true).open(&aside)?;
+        f.write_all(bytes)?;
+        f.sync_all()
+    })();
+    if let Err(e) = done {
+        let _ = fs::remove_file(&aside);
+        return Err(format!("Cannot write file: {e}"));
+    }
+    if coordinated {
+        match coordinate(app, "replace", Some(&aside), path) {
+            Ok(()) => return Ok(()),
+            Err(e) => eprintln!("[AllEditor] coordinated append failed, writing directly: {e}"),
+        }
+    }
+    fs::rename(&aside, path).map_err(|e| {
+        let _ = fs::remove_file(&aside);
+        format!("Cannot write file: {e}")
+    })
+}
+
 fn files_call<R: Runtime>(app: &AppHandle<R>, method: &str, args: &Value) -> Result<Value, String> {
     let dir = args.get("dir").and_then(Value::as_str).unwrap_or("documents");
     let (base, path, coordinated) = file_target(app, dir, args.get("path").and_then(Value::as_str).unwrap_or(""))?;
@@ -438,7 +476,7 @@ fn handle<R: Runtime>(app: &AppHandle<R>, req: Request<Vec<u8>>) -> Response<Vec
         }
         // documents as raw bytes (no base64 or JSON around them): a 200 MB PDF read as base64 text needed several
         // times its size in the page's memory at once, which an iPhone does not give a web view
-        if rest == "AEFiles/readFileRaw" || rest == "AEFiles/writeFileRaw" {
+        if rest == "AEFiles/readFileRaw" || rest == "AEFiles/writeFileRaw" || rest == "AEFiles/appendFileRaw" {
             let q: std::collections::HashMap<String, String> =
                 url::form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes()).into_owned().collect();
             let dir = q.get("dir").map(String::as_str).unwrap_or("documents");
@@ -449,6 +487,10 @@ fn handle<R: Runtime>(app: &AppHandle<R>, req: Request<Vec<u8>>) -> Response<Vec
                         (Some(offset), Some(length)) => read_range(app, &path, coordinated, offset, length),
                         _ => read_bytes(app, &path, coordinated),
                     }
+                } else if rest == "AEFiles/appendFileRaw" {
+                    // a big PDF's save adds its changes at the end (an incremental update) instead of rewriting all of it
+                    let at = q.get("at").and_then(|v| v.parse::<u64>().ok()).ok_or_else(|| "append: no size".to_string())?;
+                    append_bytes(app, &path, coordinated, at, req.body()).map(|()| Vec::new())
                 } else {
                     write_bytes(app, &path, coordinated, req.body()).map(|()| Vec::new())
                 }

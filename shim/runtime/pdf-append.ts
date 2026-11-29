@@ -1,0 +1,392 @@
+// A big PDF's save as an incremental update: the annotations a save adds (pen strokes, highlights, shapes, notes) and
+// the ones it removes go at the end of the file, after what is already there, instead of the whole file being read,
+// parsed and written again. On a 200 MB scan the full save read 200 MB, rebuilt every object and wrote 200 MB back;
+// this one reads the file's index (xref), the pages it touches, and writes a few kilobytes.
+//
+// The PDF format allows this (ISO 32000 §7.5.6, "incremental updates"): changed and new objects follow the old ones,
+// and a new cross-reference section that points back to the previous one (/Prev) says where they are. Every reader
+// sees the updated document; the earlier one is still there underneath (as in any Acrobat save).
+//
+// Anything this cannot do exactly (an encrypted file, a damaged index, a page it cannot find, an annotation it does
+// not know) answers false, and the editor's own full save runs as before.
+import {
+  PDFArray, PDFContext, PDFDict, PDFName, PDFNumber, PDFObjectParser, PDFRawStream, PDFRef, decodePDFRawStream, degrees,
+} from 'pdf-lib'
+import fs, { remoteAppendTarget } from './fs'
+
+type Handle = { read(buf: Uint8Array, offset: number, length: number, position: number): Promise<{ bytesRead: number }>; close(): Promise<void> }
+type Entry = { type: 1; offset: number; gen: number } | { type: 2; stream: number; index: number }
+
+const latin1 = (b: Uint8Array) => { let s = ''; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000)); return s }
+const ascii = (s: string) => { const u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i) & 255; return u }
+
+class Reader {
+  /** 256 KB blocks of the file already read (page objects usually sit near each other) */
+  private blocks = new Map<number, Uint8Array>()
+  constructor(private h: Handle, readonly size: number) {}
+  async bytes(pos: number, len: number): Promise<Uint8Array> {
+    const B = 262144, end = Math.min(this.size, pos + len), out = new Uint8Array(Math.max(0, end - pos))
+    for (let b = Math.floor(pos / B); b * B < end; b++) {
+      let blk = this.blocks.get(b)
+      if (!blk) {
+        const n = Math.min(B, this.size - b * B), buf = new Uint8Array(n)
+        const { bytesRead } = await this.h.read(buf, 0, n, b * B)
+        blk = buf.subarray(0, bytesRead)
+        if (this.blocks.size > 64) this.blocks.delete(this.blocks.keys().next().value!)
+        this.blocks.set(b, blk)
+      }
+      const from = Math.max(pos, b * B), to = Math.min(end, b * B + blk.length)
+      if (to > from) out.set(blk.subarray(from - b * B, to - b * B), from - pos)
+    }
+    return out
+  }
+}
+
+class Doc {
+  readonly xref = new Map<number, Entry>()
+  trailer!: PDFDict
+  lastXref = 0
+  lastWasStream = false
+  private objs = new Map<number, unknown>()
+  private objStreams = new Map<number, { data: Uint8Array; offsets: Map<number, number>; first: number }>()
+  constructor(readonly r: Reader, readonly ctx: PDFContext) {}
+
+  async load() {
+    const tail = latin1(await this.r.bytes(Math.max(0, this.r.size - 2048), 2048))
+    const m = /startxref\s+(\d+)\s*%%EOF\s*$/.exec(tail.replace(/[\0\s]+$/, '')) ?? [...tail.matchAll(/startxref\s+(\d+)/g)].pop()
+    if (!m) throw new Error('no startxref')
+    this.lastXref = Number(m[1])
+    const seen = new Set<number>()
+    let at: number | undefined = this.lastXref, first = true
+    while (at != null && !seen.has(at)) {
+      seen.add(at)
+      const t = await this.section(at, first)
+      if (first) this.trailer = t
+      first = false
+      const stm = t.get(PDFName.of('XRefStm'))
+      if (stm instanceof PDFNumber && !seen.has(stm.asNumber())) { seen.add(stm.asNumber()); await this.section(stm.asNumber(), false) }
+      const prev = t.get(PDFName.of('Prev'))
+      at = prev instanceof PDFNumber ? prev.asNumber() : undefined
+    }
+  }
+
+  /** one cross-reference section (a table or a stream); entries already known (newer) win */
+  private async section(at: number, newest: boolean): Promise<PDFDict> {
+    const head = latin1(await this.r.bytes(at, 32))
+    if (head.startsWith('xref')) {
+      let pos = at + 4
+      for (;;) {
+        const line = latin1(await this.r.bytes(pos, 64))
+        const sub = /^\s*(\d+)\s+(\d+)\s*?(\r\n|\r|\n)/.exec(line)
+        if (!sub) {
+          const tr = /^\s*trailer\s*/.exec(line)
+          if (!tr) throw new Error('bad xref table')
+          const dict = await this.parseAt(pos + tr[0].length)
+          if (!(dict instanceof PDFDict)) throw new Error('bad trailer')
+          if (newest) this.lastWasStream = false
+          return dict
+        }
+        const start = Number(sub[1]), count = Number(sub[2])
+        pos += sub[0].length
+        const rows = latin1(await this.r.bytes(pos, count * 20))
+        for (let i = 0; i < count; i++) {
+          const row = rows.slice(i * 20, i * 20 + 20)
+          const e = /^(\d{10}) (\d{5}) ([nf])/.exec(row)
+          if (!e) throw new Error('bad xref row')
+          const n = start + i
+          if (!this.xref.has(n) && e[3] === 'n') this.xref.set(n, { type: 1, offset: Number(e[1]), gen: Number(e[2]) })
+          else if (!this.xref.has(n)) this.xref.set(n, { type: 1, offset: -1, gen: Number(e[2]) })
+        }
+        pos += count * 20
+      }
+    }
+    const obj = await this.objectAt(at)
+    if (!(obj instanceof PDFRawStream)) throw new Error('bad xref stream')
+    const dict = obj.dict
+    if (dict.get(PDFName.of('Type'))?.toString() !== '/XRef') throw new Error('not an xref stream')
+    const data = this.decode(obj)
+    const W = (dict.get(PDFName.of('W')) as PDFArray).asArray().map((x) => (x as PDFNumber).asNumber())
+    const size = (dict.get(PDFName.of('Size')) as PDFNumber).asNumber()
+    const idx = (dict.get(PDFName.of('Index')) as PDFArray | undefined)?.asArray().map((x) => (x as PDFNumber).asNumber()) ?? [0, size]
+    const rowLen = W[0] + W[1] + W[2]
+    let p = 0
+    const field = (w: number, dflt: number) => { if (w === 0) return dflt; let v = 0; for (let i = 0; i < w; i++) v = v * 256 + data[p++]; return v }
+    for (let k = 0; k < idx.length; k += 2) {
+      for (let i = 0; i < idx[k + 1]; i++) {
+        if (p + rowLen > data.length) throw new Error('short xref stream')
+        const n = idx[k] + i, t = field(W[0], 1), a = field(W[1], 0), b = field(W[2], 0)
+        if (this.xref.has(n)) continue
+        if (t === 1) this.xref.set(n, { type: 1, offset: a, gen: b })
+        else if (t === 2) this.xref.set(n, { type: 2, stream: a, index: b })
+        else this.xref.set(n, { type: 1, offset: -1, gen: b })
+      }
+    }
+    if (newest) this.lastWasStream = true
+    return dict
+  }
+
+  /** a stream's decoded bytes (FlateDecode with the PNG predictors xref and object streams use) */
+  decode(s: PDFRawStream): Uint8Array {
+    const filter = s.dict.get(PDFName.of('Filter'))
+    let data = filter ? decodePDFRawStream(s).decode() : s.contents
+    const parms = s.dict.lookupMaybe(PDFName.of('DecodeParms'), PDFDict)
+    const pred = (parms?.get(PDFName.of('Predictor')) as PDFNumber | undefined)?.asNumber() ?? 1
+    if (pred >= 10) {
+      const cols = (parms?.get(PDFName.of('Columns')) as PDFNumber | undefined)?.asNumber() ?? 1
+      const out = new Uint8Array(Math.floor(data.length / (cols + 1)) * cols)
+      const prev = new Uint8Array(cols)
+      for (let r = 0, o = 0; (r + 1) * (cols + 1) <= data.length; r++) {
+        const t = data[r * (cols + 1)], row = data.subarray(r * (cols + 1) + 1, (r + 1) * (cols + 1))
+        for (let i = 0; i < cols; i++) {
+          const left = i > 0 ? out[o + i - 1] : 0, up = prev[i], ul = i > 0 ? prev[i - 1] : 0
+          let v = row[i]
+          if (t === 1) v += left
+          else if (t === 2) v += up
+          else if (t === 3) v += (left + up) >> 1
+          else if (t === 4) { const pp = left + up - ul, pa = Math.abs(pp - left), pb = Math.abs(pp - up), pc = Math.abs(pp - ul); v += pa <= pb && pa <= pc ? left : pb <= pc ? up : ul }
+          out[o + i] = v & 255
+        }
+        prev.set(out.subarray(o, o + cols)); o += cols
+      }
+      data = out
+    } else if (pred !== 1) throw new Error('predictor ' + pred)
+    return data
+  }
+
+  /** the object written at a byte offset ("N G obj …") */
+  private async objectAt(at: number): Promise<unknown> {
+    for (const len of [65536, 1 << 20, 16 << 20]) {
+      const b = await this.r.bytes(at, len)
+      const h = /^\s*(\d+)\s+(\d+)\s+obj\b/.exec(latin1(b.subarray(0, 64)))
+      if (!h) throw new Error('no object at ' + at)
+      try {
+        const o = PDFObjectParser.forBytes(b.subarray(h[0].length), this.ctx).parseObject()
+        if (o instanceof PDFRawStream) {
+          const L = o.dict.get(PDFName.of('Length'))
+          if (L instanceof PDFNumber && o.contents.length !== L.asNumber() && b.length === len) continue
+        }
+        return o
+      } catch (e) { if (b.length < len) throw e }
+    }
+    throw new Error('object too big at ' + at)
+  }
+  private async parseAt(at: number): Promise<unknown> {
+    for (const len of [65536, 1 << 20]) {
+      const b = await this.r.bytes(at, len)
+      try { return PDFObjectParser.forBytes(b, this.ctx).parseObject() } catch (e) { if (b.length < len) throw e }
+    }
+    throw new Error('object too big at ' + at)
+  }
+
+  genOf(n: number) { const e = this.xref.get(n); return e?.type === 1 ? e.gen : 0 }
+  /** an object by number, parsed into the update's context under its own reference */
+  async get(n: number): Promise<unknown> {
+    if (this.objs.has(n)) return this.objs.get(n)
+    const e = this.xref.get(n)
+    if (!e || (e.type === 1 && e.offset < 0)) return undefined
+    let o: unknown
+    if (e.type === 1) o = await this.objectAt(e.offset)
+    else {
+      let os = this.objStreams.get(e.stream)
+      if (!os) {
+        const s = await this.get(e.stream)
+        if (!(s instanceof PDFRawStream)) throw new Error('bad object stream')
+        const data = this.decode(s)
+        const N = (s.dict.get(PDFName.of('N')) as PDFNumber).asNumber(), first = (s.dict.get(PDFName.of('First')) as PDFNumber).asNumber()
+        const nums = latin1(data.subarray(0, first)).trim().split(/\s+/).map(Number), offsets = new Map<number, number>()
+        for (let i = 0; i < N; i++) offsets.set(nums[2 * i], nums[2 * i + 1])
+        os = { data, offsets, first }
+        this.objStreams.set(e.stream, os)
+      }
+      const off = os.offsets.get(n)
+      if (off == null) return undefined
+      o = PDFObjectParser.forBytes(os.data.subarray(os.first + off), this.ctx).parseObject()
+    }
+    this.objs.set(n, o)
+    this.ctx.assign(PDFRef.of(n, this.genOf(n)), o as any)
+    return o
+  }
+  async resolve(v: unknown): Promise<unknown> { return v instanceof PDFRef ? this.get(v.objectNumber) : v }
+
+  /** the page at an index: its reference, its dictionary and its rotation (inherited from the tree when not its own) */
+  async page(index: number): Promise<{ ref: PDFRef; dict: PDFDict; rotate: number } | null> {
+    const root = await this.resolve(this.trailer.get(PDFName.of('Root')))
+    if (!(root instanceof PDFDict)) return null
+    let nodeRef = root.get(PDFName.of('Pages'))
+    let rotate: number | undefined
+    let left = index
+    for (let depth = 0; depth < 64; depth++) {
+      if (!(nodeRef instanceof PDFRef)) return null
+      const node = await this.get(nodeRef.objectNumber)
+      if (!(node instanceof PDFDict)) return null
+      const rot = node.get(PDFName.of('Rotate'))
+      if (rot instanceof PDFNumber) rotate = rot.asNumber()
+      const kids = node.get(PDFName.of('Kids'))
+      if (node.get(PDFName.of('Type'))?.toString() !== '/Pages' || !kids) {
+        return left === 0 ? { ref: nodeRef, dict: node, rotate: rotate ?? 0 } : null
+      }
+      const list = ((await this.resolve(kids)) as PDFArray).asArray()
+      const count = (node.get(PDFName.of('Count')) as PDFNumber | undefined)?.asNumber()
+      if (count === list.length) { nodeRef = list[left]; left = 0; continue } // one page under each kid
+      let next: unknown = null
+      for (const k of list) {
+        const kid = await this.resolve(k)
+        if (!(kid instanceof PDFDict)) return null
+        const isTree = kid.get(PDFName.of('Type'))?.toString() === '/Pages' && kid.has(PDFName.of('Kids'))
+        const c = isTree ? ((kid.get(PDFName.of('Count')) as PDFNumber | undefined)?.asNumber() ?? 0) : 1
+        if (left < c) { next = k; break }
+        left -= c
+      }
+      if (!next) return null
+      nodeRef = next
+    }
+    return null
+  }
+}
+
+export type AppendApply = (pdfDoc: { context: PDFContext }, pageOf: (i: number) => unknown) => void
+export type AppendDelete = { pageIndex: number; objNum: number }
+
+/**
+ * The update for one save: the changed and new objects, a cross-reference section for them and the trailer, as the
+ * bytes to add at the end of the file; null when the file is not one this can update.
+ */
+export async function buildAppend(h: Handle, size: number, pageIndices: number[], deletes: AppendDelete[], apply: AppendApply): Promise<Uint8Array | null> {
+  const ctx = PDFContext.create()
+  const doc = new Doc(new Reader(h, size), ctx)
+  await doc.load()
+  if (doc.trailer.has(PDFName.of('Encrypt'))) return null
+  const sizeObj = doc.trailer.get(PDFName.of('Size'))
+  if (!(sizeObj instanceof PDFNumber)) return null
+  const oldSize = Math.max(sizeObj.asNumber(), ...[...doc.xref.keys()].map((n) => n + 1))
+  const pages = new Map<number, { ref: PDFRef; dict: PDFDict; rotate: number }>()
+  for (const i of new Set([...pageIndices, ...deletes.map((d) => d.pageIndex)])) {
+    const p = await doc.page(i)
+    if (!p) return null
+    pages.set(i, p)
+  }
+  /** objects the update rewrites (pages, an /Annots array kept as its own object) */
+  const changed = new Set<number>()
+  for (const p of pages.values()) {
+    changed.add(p.ref.objectNumber)
+    const annots = p.dict.get(PDFName.of('Annots'))
+    if (annots instanceof PDFRef) {
+      const arr = await doc.get(annots.objectNumber)
+      if (!(arr instanceof PDFArray)) return null
+      changed.add(annots.objectNumber)
+    }
+  }
+  // removals: the annotation's reference (and its pop-up's) leaves the page's /Annots
+  for (const d of deletes) {
+    const p = pages.get(d.pageIndex)!
+    const arr = p.dict.lookupMaybe(PDFName.of('Annots'), PDFArray)
+    if (!arr) return null
+    const refs = arr.asArray()
+    const at = refs.findIndex((r) => r instanceof PDFRef && r.objectNumber === d.objNum)
+    if (at < 0) return null
+    const annot = await doc.get(d.objNum)
+    const popup = annot instanceof PDFDict ? annot.get(PDFName.of('Popup')) : undefined
+    for (let i = refs.length - 1; i >= 0; i--) {
+      const r = refs[i]
+      if (r instanceof PDFRef && (r.objectNumber === d.objNum || (popup instanceof PDFRef && r.objectNumber === popup.objectNumber))) arr.remove(i)
+    }
+  }
+  ctx.largestObjectNumber = oldSize - 1
+  const pageOf = (i: number) => {
+    const p = pages.get(i)
+    return p ? { ref: p.ref, node: p.dict, getRotation: () => degrees(p.rotate) } : undefined
+  }
+  apply({ context: ctx }, pageOf)
+
+  // the objects, then the index
+  const parts: Uint8Array[] = []
+  let pos = size
+  const push = (u: Uint8Array) => { parts.push(u); pos += u.length }
+  push(ascii('\n'))
+  const offsets = new Map<number, { off: number; gen: number }>()
+  for (const [ref, obj] of ctx.enumerateIndirectObjects()) {
+    const n = ref.objectNumber
+    if (n < oldSize && !changed.has(n)) continue
+    offsets.set(n, { off: pos, gen: ref.generationNumber })
+    push(ascii(`${n} ${ref.generationNumber} obj\n`))
+    const body = new Uint8Array(obj.sizeInBytes()); obj.copyBytesInto(body, 0); push(body)
+    push(ascii('\nendobj\n'))
+  }
+  const newSize = ctx.largestObjectNumber + 1
+  const keep = (key: string) => { const v = doc.trailer.get(PDFName.of(key)); return v ? `/${key} ${v.toString()} ` : '' }
+  // a hex ID is written as pdf-lib prints it (<…>); a literal one keeps its bytes
+  const ids = (() => { const v = doc.trailer.get(PDFName.of('ID')); if (!v) return ''; const b = new Uint8Array(v.sizeInBytes()); v.copyBytesInto(b, 0); return '/ID ' + latin1(b) + ' ' })()
+  const common = `${keep('Root')}${keep('Info')}${ids}/Prev ${doc.lastXref}`
+  const nums = [...offsets.keys()].sort((a, b) => a - b)
+  const runs: Array<[number, number]> = []
+  for (const n of nums) { const last = runs[runs.length - 1]; if (last && last[0] + last[1] === n) last[1]++; else runs.push([n, 1]) }
+  const xrefAt = pos
+  if (!doc.lastWasStream) {
+    // the free-list head first, as most writers start every section (some readers expect a section to start at 0)
+    let t = 'xref\n0 1\n0000000000 65535 f\r\n'
+    for (const [start, count] of runs) {
+      t += `${start} ${count}\n`
+      for (let n = start; n < start + count; n++) { const o = offsets.get(n)!; t += `${String(o.off).padStart(10, '0')} ${String(o.gen).padStart(5, '0')} n\r\n` }
+    }
+    t += `trailer\n<< /Size ${newSize} ${common} >>\nstartxref\n${xrefAt}\n%%EOF\n`
+    push(ascii(t))
+  } else {
+    // the file indexes itself with cross-reference streams: the update does too (uncompressed, 1+4+2 byte rows)
+    const self = newSize
+    offsets.set(self, { off: xrefAt, gen: 0 })
+    if (runs.length && runs[runs.length - 1][0] + runs[runs.length - 1][1] === self) runs[runs.length - 1][1]++
+    else runs.push([self, 1])
+    const rows: number[] = []
+    for (const [start, count] of runs) for (let n = start; n < start + count; n++) {
+      const o = offsets.get(n)!
+      rows.push(1, (o.off >>> 24) & 255, (o.off >>> 16) & 255, (o.off >>> 8) & 255, o.off & 255, (o.gen >>> 8) & 255, o.gen & 255)
+    }
+    const index = runs.map(([s, c]) => `${s} ${c}`).join(' ')
+    push(ascii(`${self} 0 obj\n<< /Type /XRef /Size ${self + 1} /W [1 4 2] /Index [${index}] /Length ${rows.length} ${common} >>\nstream\n`))
+    push(Uint8Array.from(rows))
+    push(ascii(`\nendstream\nendobj\nstartxref\n${xrefAt}\n%%EOF\n`))
+  }
+  if (pos > 0xffffffff) return null
+  const out = new Uint8Array(pos - size)
+  let o = 0
+  for (const p of parts) { out.set(p, o); o += p.length }
+  return out
+}
+
+// ---- the PDF editor's save (scripts/build-web.mjs: save-pdf.ts aeAppendSave, pdf-main.ts) ----
+
+/** drawings a save can add this way: the pen and the shapes; not images, links, measures, signatures or replies */
+const DRAW_KINDS = new Set(['ink', 'rect', 'ellipse', 'line', 'arrow', 'caret', 'polygon', 'note'])
+const DELETE_KINDS = new Set(['ink', 'line', 'square', 'circle', 'polyline', 'polygon', 'highlight', 'underline', 'strikeout', 'squiggly'])
+const empty = (v: unknown) => v == null || (Array.isArray(v) && v.length === 0)
+
+/** whether a save request only adds and removes annotations (what an appended update can hold exactly) */
+export function appendable(q: any): boolean {
+  if (!q || (q.annotations ?? 'keep') !== 'keep' || q.copyOnly || q.protectionDirty === true || q.encryption || q.decryption) return false
+  for (const k of ['noteEdits', 'formValues', 'stamps', 'textEdits', 'textInserts', 'imageEdits', 'redactions', 'formWidgetEdits', 'formFields', 'blankPages', 'rotations', 'deletedPages', 'pageOrder', 'staticFormFills', 'outline']) {
+    if (!empty(q[k])) return false
+  }
+  if (q.metadata !== undefined || q.attachments !== undefined) return false
+  if (!(q.drawings ?? []).every((d: any) => DRAW_KINDS.has(d.kind) && !d.formFieldName && !d.replyToSaved && !d.replyToLocalId)) return false
+  if (!(q.annotDeletes ?? []).every((d: any) => DELETE_KINDS.has(d.subtype) && Number.isInteger(d.objNum))) return false
+  return (q.drawings?.length ?? 0) + (q.markups?.length ?? 0) + (q.annotDeletes?.length ?? 0) > 0
+}
+
+;(globalThis as any).__aePdfAppend = async (path: string, request: any, apply: AppendApply): Promise<boolean> => {
+  const target = remoteAppendTarget(path)
+  if (!target || !appendable(request)) return false
+  const t0 = Date.now()
+  const h: Handle = await (fs as any).promises.open(path, 'r')
+  let bytes: Uint8Array | null
+  try {
+    const pages = [...(request.markups ?? []), ...(request.drawings ?? [])].map((x: any) => Number(x.pageIndex))
+    bytes = await buildAppend(h, target.size, pages, (request.annotDeletes ?? []).map((d: any) => ({ pageIndex: d.pageIndex, objNum: d.objNum })), apply)
+  } catch (e) {
+    console.warn('[pdf append] full save instead:', e)
+    return false
+  } finally { await h.close().catch(() => {}) }
+  if (!bytes) { console.warn('[pdf append] full save instead'); return false }
+  await target.commit(bytes)
+  console.info(`[pdf append] ${bytes.length} bytes added in ${Date.now() - t0} ms`)
+  return true
+}
