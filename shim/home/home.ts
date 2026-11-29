@@ -35,7 +35,7 @@ const lang = () => sGet('language', 'ko') as string
 const t = (k: string) => tr(lang(), k)
 
 // ---- tabs ----
-interface Tab { id: string; kind: 'home' | 'settings' | 'app'; app?: string; path?: string; title: string; /** last time it was the open tab */ used?: number; /** iPhone: shown for reading (전체보기) */ viewing?: boolean; /** the copy of a file picked from outside AllEditor */ importOf?: string }
+interface Tab { id: string; kind: 'home' | 'settings' | 'app'; app?: string; path?: string; title: string; /** iPhone: unsaved changes (the dot beside the name) */ dirty?: boolean; /** last time it was the open tab */ used?: number; /** iPhone: shown for reading (전체보기) */ viewing?: boolean; /** the copy of a file picked from outside AllEditor */ importOf?: string }
 const TABS_KEY = 'alleditor.tabs'
 let tabs: Tab[] = []
 let active = ''
@@ -89,6 +89,8 @@ function renderPhoneBar(bar: HTMLElement) {
   if (cur?.kind === 'app') {
     const w = () => frames.get(cur.id)?.contentWindow as any
     const title = el('button', 'pb-title', cur.title)
+    // unsaved changes: a dot beside the name (watchDirty)
+    const dot = el('span', 'pb-dot'); dot.hidden = !cur.dirty; dot.setAttribute('aria-label', ko ? '저장 안 됨' : 'Unsaved'); title.append(dot)
     let held: any = null
     title.onpointerdown = () => { held = setTimeout(() => void renameTab(cur), 600) }
     title.onpointerup = title.onpointerleave = title.onpointercancel = () => clearTimeout(held)
@@ -156,6 +158,19 @@ async function viewFirst(x: Tab) {
   }
 }
 const onPhone = () => Math.min(screen.width, screen.height) < 600
+/** iPhone: the open document's unsaved state, for the dot beside its name in the header */
+function watchDirty() {
+  if (!onPhone()) return
+  setInterval(async () => {
+    const x = tabs.find((t) => t.id === active)
+    if (x?.kind !== 'app' || document.hidden) return
+    let d = false
+    try { d = (await (frames.get(x.id)?.contentWindow as any)?.__aeDirty?.()) === true } catch {}
+    if (d === !!x.dirty) return
+    x.dirty = d
+    const dot = document.querySelector<HTMLElement>('#tabs .pb-title .pb-dot'); if (dot) dot.hidden = !d
+  }, 2000)
+}
 async function trimTabs(keep: Tab) {
   if (!onPhone()) return
   for (let guard = 0; guard < 5; guard++) {
@@ -306,7 +321,7 @@ async function settleImport(x: Tab): Promise<boolean> {
   // saved under another name or format: the saved file is the user's; the copy it came from stays
   const saved = tabPath(x)
   if (saved && nfc(saved) !== nfc(copy)) { forgetImport(copy); return true }
-  const name = copy.slice(copy.lastIndexOf('/') + 1), hwp = /\.hwp$/i.test(name)
+  const name = copy.slice(copy.lastIndexOf('/') + 1), hwp = /\.hwp$/i.test(name) && !keepHwp()
   const choice = await askSave(name, hwp ? (lang() === 'ko' ? ' 저장하면 .hwpx로 저장됩니다.' : ' It is saved as .hwpx.') : '')
   if (choice === 'cancel') return false
   if (choice === 'discard') { await dropCopy(copy); return true }
@@ -315,7 +330,7 @@ async function settleImport(x: Tab): Promise<boolean> {
     // the tab open with the editor's message; the others write nothing when there is nothing to save
     let ok = false
     try { ok = await w.__aeSave() } catch {}
-    if (!ok && /\.hwp$/i.test(copy)) return false
+    if (!ok && hwp) return false
     try { await w.__aeFlush?.() } catch {}
     forgetImport(copy)
     return true
@@ -513,7 +528,7 @@ async function openPath(path: string, imported = false) {
     if (imported) await noteImport(path)
     const tab = addTab({ kind: 'app', app, path, title: name, ...(imported ? { importOf: path } : {}) })
     // a picked .hwp is converted at once, as Keynote, Pages and Numbers are: the .hwpx (HWPX) is the one to edit
-    if (imported && /\.hwp$/i.test(name)) void convertImportedHwp(tab)
+    if (imported && /\.hwp$/i.test(name) && !keepHwp()) void convertImportedHwp(tab)
     return
   }
   // iWork file: open its editable copy (made once, then independent of the original)
@@ -631,11 +646,13 @@ function unhide(name: string) { const h = readHidden(); if (name in h) { delete 
 // the documents at the top of AllEditor and in its kind folders (Hangul, Word, …): r.n is the path below AllEditor
 // the folders that keep only the files documents were converted from (HWP → HWPX, Pages → Word, Keynote → PowerPoint,
 // Numbers → Excel) are not listed: their converted copies are
-const SOURCE_FOLDERS = new Set(['HWP', 'Pages', 'Keynote', 'Numbers'])
-const LIST_DIRS = ['', ...KIND_FOLDERS.filter((d) => !SOURCE_FOLDERS.has(d))]
+// 설정 › 가져온 .hwp: '.hwpx' (converted, the .hwp kept in HWP as its original) or '.hwp' (edited and saved as .hwp in
+// HWP, which then lists like the other document folders)
+const keepHwp = () => sGet('hwpFormat', 'hwpx') === 'hwp'
+const SOURCE_FOLDERS = { has: (d: string) => (d === 'HWP' ? !keepHwp() : d === 'Pages' || d === 'Keynote' || d === 'Numbers') }
 function memRows(): Row[] {
   const out: Row[] = []
-  for (const d of LIST_DIRS) {
+  for (const d of ['', ...KIND_FOLDERS.filter((k) => !SOURCE_FOLDERS.has(k))]) {
     let names: string[] = []
     try { names = fs.readdirSync(d ? `${DOCS_ROOT}/${d}` : DOCS_ROOT).map(String).filter((n: string) => !n.startsWith('.') && appFor(n)) } catch {}
     for (const n of names) { const rel = d ? `${d}/${n}` : n; try { const st = fs.statSync(`${DOCS_ROOT}/${rel}`); if (st.isFile()) out.push({ n: rel, size: st.size as number, m: Number(st.mtimeMs ?? 0) }) } catch {} }
@@ -900,6 +917,10 @@ function renderSettings() {
   g.append(field(lang() === 'ko' ? '한글 메뉴' : 'Hangul menus', select([['ribbon', lang() === 'ko' ? 'Word식 리본' : 'Word-style ribbon'], ['classic', lang() === 'ko' ? '한글식 메뉴' : 'Hangul menu bar']], sGet('hwpMenu', 'ribbon'), (v) => {
     sSet('hwpMenu', v); toast(lang() === 'ko' ? '다음에 여는 한글 문서부터 적용됩니다' : 'Applies to the next Hangul document you open')
   })))
+  // an imported .hwp: converted to .hwpx (default) or kept and saved as .hwp (as 이음오피스's mobile app saves it)
+  g.append(field(lang() === 'ko' ? '가져온 .hwp 저장' : 'Imported .hwp files', select([['hwpx', lang() === 'ko' ? '.hwpx로 바꿔 저장 (권장)' : 'Save as .hwpx (recommended)'], ['hwp', lang() === 'ko' ? '.hwp 그대로 저장' : 'Keep and save as .hwp']], sGet('hwpFormat', 'hwpx'), (v) => {
+    sSet('hwpFormat', v); toast(v === 'hwp' ? (lang() === 'ko' ? '이제 가져온 .hwp는 HWP 폴더에서 .hwp로 고치고 저장합니다' : 'Imported .hwp files are now edited and saved as .hwp in HWP') : (lang() === 'ko' ? '이제 가져온 .hwp는 HWPX 폴더에 .hwpx로 저장합니다' : 'Imported .hwp files are now saved as .hwpx in HWPX'))
+  })))
   g.append(field(t('docTheme'), select([['follow', t('follow')], ['light', t('themeLight')], ['dark', t('themeDark')]], sGet('documentTheme', 'follow'), (v) => { sSet('documentTheme', v); changed(true) })))
   const mu = sGet('measurementUnit', { unit: 'cm', explicit: false })
   g.append(field(t('unit'), select([['cm', 'cm'], ['in', 'in'], ['mm', 'mm'], ['pt', 'pt'], ['pi', 'pica']], mu.unit, (v) => { sSet('measurementUnit', { unit: v, explicit: true }); changed(true) })))
@@ -1159,6 +1180,7 @@ async function boot() {
   document.documentElement.lang = lang()
   installDiag('home')
   installPencilUi()
+  watchDirty()
   // iPhone: a tap into the Word page (11 pt text shown at about 40 %) made iOS zoom the whole app in, menus and all,
   // until a double tap; the viewport's maximum-scale alone did not stop it. When the app's scale leaves 1, the viewport
   // is set again, which WebKit answers by returning to scale 1 (the native side resets it too, AllEditorDialogs.swift).

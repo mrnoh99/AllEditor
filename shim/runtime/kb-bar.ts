@@ -11,6 +11,7 @@ const CSS = `#ae-kb-bar{position:fixed;left:0;right:0;bottom:0;z-index:214748200
 #ae-kb-bar button{flex:1;min-width:0;height:40px;border:0;border-radius:8px;background:transparent;color:#111;font:600 17px -apple-system,system-ui,sans-serif;
   -webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 #ae-kb-bar button:active{background:rgba(0,0,0,.08)}
+#ae-kb-bar button[hidden]{display:none}
 #ae-kb-bar .sep{width:1px;height:24px;background:rgba(0,0,0,.15);flex:none}
 @media (prefers-color-scheme:dark){#ae-kb-bar{background:rgba(44,44,46,.96);border-top-color:rgba(255,255,255,.12)}#ae-kb-bar button{color:#f2f2f7}#ae-kb-bar button:active{background:rgba(255,255,255,.12)}}`
 
@@ -44,6 +45,8 @@ export function installKeyboardBar() {
     const items: Array<[string, string, string, () => void] | null> = [
       ['↶', '되돌리기', 'Undo', () => send('z')], ['↷', '다시 실행', 'Redo', () => send('z', true)], null,
       ['B', '굵게', 'Bold', () => send('b')], ['I', '기울임', 'Italic', () => send('i')], ['U', '밑줄', 'Underline', () => send('u')], null,
+      // AI: the keyboard goes down and the AI sheet comes up (the editor's own AI handle, ai-toggle.ts)
+      ['AI', 'AI 도우미', 'AI assistant', () => { (target() as HTMLElement | null)?.blur?.(); setTimeout(() => document.getElementById('ae-ai-toggle')?.click(), 300) }],
       ['⌄', '키보드 내리기', 'Hide keyboard', () => { (target() as HTMLElement | null)?.blur?.() }],
     ]
     for (const it of items) {
@@ -52,6 +55,7 @@ export function installKeyboardBar() {
       const b = document.createElement('button'); b.type = 'button'; b.textContent = glyph; b.setAttribute('aria-label', ko ? k : e)
       if (glyph === 'I') b.style.fontStyle = 'italic'
       if (glyph === 'U') b.style.textDecoration = 'underline'
+      if (glyph === 'AI') { b.className = 'ai'; b.style.color = '#2b6cd4'; b.style.fontSize = '15px' }
       // the keyboard stays up: a press neither takes the focus nor ends the editing
       b.addEventListener('pointerdown', (ev) => ev.preventDefault())
       b.addEventListener('mousedown', (ev) => ev.preventDefault())
@@ -63,6 +67,8 @@ export function installKeyboardBar() {
       const el = target()
       const on = editable(el) && !document.documentElement.classList.contains('ae-viewer') && !(el && el.closest?.('#ae-kb-bar'))
       bar.classList.toggle('on', on)
+      // the AI button only where the editor has its AI panel
+      const ai = bar.querySelector<HTMLElement>('button.ai'); if (ai) ai.hidden = !document.getElementById('ae-ai-toggle')
     }
     const watch = (d: Document) => { d.addEventListener('focusin', () => setTimeout(update, 0), true); d.addEventListener('focusout', () => setTimeout(update, 50), true) }
     watch(document)
