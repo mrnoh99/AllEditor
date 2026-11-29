@@ -33,7 +33,11 @@ extension AllEditorOfficePlugin {
         var readError: NSError?
         var data: Data?
         var failure: Error?
-        NSFileCoordinator(filePresenter: nil).coordinate(readingItemAt: url, options: [], error: &readError) { u in
+        // Keynote, Pages and Numbers can hand over a package (a folder): the coordinator gives it as one zip
+        // (.forUploading), which the iWork reader takes like a single-file document (its Index.zip inside)
+        var isDir: ObjCBool = false
+        let package = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue
+        NSFileCoordinator(filePresenter: nil).coordinate(readingItemAt: url, options: package ? [.forUploading] : [], error: &readError) { u in
             do { data = try Data(contentsOf: u) } catch { failure = error }
         }
         guard let bytes = data else {
