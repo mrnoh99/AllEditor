@@ -171,12 +171,12 @@
 		<string>_ipps._tcp</string>
 		<string>_pdl-datastream._tcp</string>
 	</array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>네트워크 프린터로 바로 인쇄하려면 같은 네트워크의 프린터에 연결해야 합니다. (Needed to print directly to a printer on your network.)</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>받아쓰기(메뉴의 마이크)로 말한 내용을 문서에 쓰려면 마이크가 필요합니다. (Needed to write what you say into the document.)</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>받아쓰기로 말한 내용을 글자로 바꾸는 데 Apple의 음성 인식을 씁니다. (Apple speech recognition turns what you say into text.)</string>
-	<key>NSLocalNetworkUsageDescription</key>
-	<string>네트워크 프린터로 바로 인쇄하려면 같은 네트워크의 프린터에 연결해야 합니다. (Needed to print directly to a printer on your network.)</string>
 	<key>NSUbiquitousContainers</key>
 	<dict>
 		<key>iCloud.com.mrnoh99.alleditor</key>
