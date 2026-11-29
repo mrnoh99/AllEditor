@@ -248,7 +248,8 @@ async function closeTab(id: string) {
   const tab = tabs.find((x) => x.id === id); if (!tab || tab.kind === 'home') return
   if (tab.importOf ? !(await settleImport(tab)) : !(await settleUnsaved(tab))) return
   const f = frames.get(id)
-  try { await (f?.contentWindow as any)?.__aeFlush?.() } catch {}
+  // its last writes, but a page that no longer answers does not keep the tab open
+  try { await Promise.race([(f?.contentWindow as any)?.__aeFlush?.(), new Promise((r) => setTimeout(r, 8000))]) } catch {}
   f?.remove(); frames.delete(id)
   document.querySelector(`.pane-wait[data-tab="${id}"]`)?.remove(); document.querySelector(`.pane-fail[data-tab="${id}"]`)?.remove()
   released.delete(id)
@@ -356,17 +357,36 @@ async function settleUnsaved(x: Tab): Promise<boolean> {
   if (!dirty) return true
   const path = (() => { try { return w?.__aeDocPath?.() ?? x.path ?? null } catch { return x.path ?? null } })()
   if (path && sGet('autoSave', { on: true }).on !== false) {
-    let ok = false
-    try { ok = (await w.__aeSave?.()) === true } catch {}
-    if (ok) return true
+    const ok = await saveForClose(x, w)
+    if (ok) return true // saved, or closing without saving after a save that did not end
   }
   const name = (path ?? x.title).slice((path ?? x.title).lastIndexOf('/') + 1)
   const choice = await askSave(name, path ? '' : (lang() === 'ko' ? ' 저장하면 이름을 정합니다.' : ' Saving asks for a name.'), true)
   if (choice === 'cancel') return false
   if (choice === 'discard') return true
-  let ok = false
-  try { ok = (await w?.__aeSave?.()) === true } catch {}
-  return ok // not saved (a declined name, a failed save): the tab stays open
+  const ok = await saveForClose(x, w)
+  return !!ok // not saved (a declined name, a failed save): the tab stays open
+}
+/** the editor's save for closing, with a time limit (longer for a big file): a save that does not end (a 200 MB PDF
+ *  the iPad cannot rewrite, an editor that stopped) asks whether to wait on or close without saving, instead of the
+ *  tab never closing. true: saved; 'discard': close without saving; false: not saved */
+async function saveForClose(x: Tab, w: any): Promise<boolean | 'discard'> {
+  if (typeof w?.__aeSave !== 'function') return false
+  let size = 0
+  try { size = Number(fs.statSync(x.path ?? '').size) || 0 } catch {}
+  const limit = (30 + Math.round(size / 1048576) * 0.5) * 1000
+  const saving: Promise<boolean> = Promise.resolve().then(() => w.__aeSave()).then((v: unknown) => v === true, () => false)
+  const toast = el('div', 'toast', lang() === 'ko' ? `'${x.title}' 저장하는 중…` : `Saving '${x.title}'…`)
+  if (size > 30e6) document.body.append(toast)
+  try {
+    for (;;) {
+      const r = await Promise.race([saving, new Promise<'late'>((res) => setTimeout(() => res('late'), limit))])
+      if (r !== 'late') return r
+      const ko = lang() === 'ko'
+      if (confirm(ko ? `'${x.title}' 저장이 끝나지 않았습니다.\n\n[확인] 저장하지 않고 닫습니다 (마지막 저장 이후 바뀐 것은 사라집니다)\n[취소] 계속 기다립니다`
+        : `Saving '${x.title}' has not finished.\n\n[OK] Close without saving (changes since the last save are lost)\n[Cancel] Keep waiting`)) return 'discard'
+    }
+  } finally { toast.remove() }
 }
 /** true: the tab may close */
 async function settleImport(x: Tab): Promise<boolean> {
@@ -388,8 +408,9 @@ async function settleImport(x: Tab): Promise<boolean> {
   if (typeof w?.__aeSave === 'function') {
     // the editor saves (its edits, even with autosave off; a .hwp copy as .hwpx). A 한글 save that does not happen keeps
     // the tab open with the editor's message; the others write nothing when there is nothing to save
-    let ok = false
-    try { ok = await w.__aeSave() } catch {}
+    const r = await saveForClose(x, w)
+    if (r === 'discard') { await dropCopy(copy); return true }
+    const ok = r === true
     if (!ok && hwp) return false
     try { await w.__aeFlush?.() } catch {}
     forgetImport(copy)
