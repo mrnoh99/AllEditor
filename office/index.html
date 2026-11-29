@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="ko"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover,interactive-widget=resizes-content">
 <meta name="color-scheme" content="light dark">
 <title>AllEditor</title>
 <style>
@@ -8,6 +8,8 @@
 @media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#000;--fg:#fff;--card:#1c1c1e;--sep:#38383a;--bar:#1a1a1c}}
 :root[data-theme=dark]{--bg:#000;--fg:#fff;--card:#1c1c1e;--sep:#38383a;--bar:#1a1a1c}
 *{box-sizing:border-box}html,body{height:100%}
+/* the keyboard takes the bottom of the screen: the app keeps to the space above it (home.ts keyboard fit) */
+body.ae-kb{height:var(--ae-kb-h,100%)}
 body{margin:0;background:var(--bg);color:var(--fg);font:17px -apple-system,system-ui,sans-serif;display:flex;flex-direction:column;padding:env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left)}
 button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
 #tabs{display:flex;align-items:center;gap:4px;padding:6px 8px 0;background:var(--bar);overflow-x:auto;white-space:nowrap;scrollbar-width:none;flex:none;border-bottom:1px solid var(--sep)}
@@ -29,6 +31,24 @@ body.ae-viewing #tabs{display:none}
 .pane{position:absolute;inset:0;width:100%;height:100%;border:0;background:var(--bg)}
 /* the send icon shows only on a phone, where the labels give way to the tab's name */
 #tabs .send .ic{display:none}
+/* iPhone: one row instead of the tab strip (home.ts renderPhoneBar) */
+#tabs.phone{gap:6px;padding:4px 8px;min-height:46px;align-items:center;overflow:hidden}
+#tabs.phone button{flex:none;border:0;background:transparent;color:var(--acc);font:600 16px -apple-system,system-ui,sans-serif;padding:8px 8px;border-radius:9px;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+#tabs.phone button:active{background:var(--sep)}
+#tabs.phone .pb-title{flex:1;min-width:0;color:var(--fg);text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+#tabs.phone .pb-brand{font:700 18px -apple-system,system-ui,sans-serif;padding:0 6px}
+#tabs.phone .pb-gap{flex:1}
+#tabs.phone .pb-doc{max-width:55%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;background:var(--card)}
+#tabs.phone .gear{font-size:22px;color:var(--mut);margin-left:0}
+/* a sheet from the bottom (the iPhone's document menu) */
+.ae-sheet-back{position:fixed;inset:0;z-index:3000;background:rgba(0,0,0,.3);display:flex;align-items:flex-end}
+.ae-sheet{width:100%;background:var(--card);color:var(--fg);border-radius:16px 16px 0 0;padding:8px 12px calc(env(safe-area-inset-bottom,0px) + 12px);box-shadow:0 -8px 30px rgba(0,0,0,.2);animation:ae-sheet-up .18s ease-out}
+.ae-sheet-grip{width:40px;height:5px;border-radius:3px;background:var(--sep);margin:2px auto 10px}
+.ae-sheet-title{font-weight:600;text-align:center;margin:0 8px 8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--mut)}
+.ae-sheet-item{display:block;width:100%;border:0;background:transparent;color:var(--acc);font:500 17px -apple-system,system-ui,sans-serif;padding:14px 12px;border-top:1px solid var(--sep);text-align:center}
+.ae-sheet-item.danger{color:#d33}.ae-sheet-item.cancel{font-weight:600;color:var(--fg)}
+@keyframes ae-sheet-up{from{transform:translateY(100%)}to{transform:none}}
+@media (prefers-reduced-motion:reduce){.ae-sheet{animation:none}}
 .recent-search{flex:1;min-width:120px;max-width:340px;margin:0 12px;padding:7px 12px;border-radius:10px;border:1px solid var(--sep);background:var(--card);color:inherit;font:inherit;font-size:15px}
 #tabs .tl{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
 @media(max-width:600px){#tabs .viewbtn span,#tabs .send span{display:none}#tabs .send .ic{display:inline}#tabs .tab{max-width:150px}#tabs .viewbtn,#tabs .send{padding-left:8px;padding-right:8px}}

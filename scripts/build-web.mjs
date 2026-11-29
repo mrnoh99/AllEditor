@@ -10,7 +10,7 @@ import { bundleRuntime } from './runtime-bundle.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const REPO = 'https://github.com/pblsketch/ieumoffice' // 이음오피스 (박준일), Apache-2.0 — same pin as ieumoffice-ios/
-const PINNED = 'ad22c056a9d217f11079a4dc30df12ccf233f8d3'
+const PINNED = 'c2013b5fddde6c0fb5591a2a37729618a23074b1' // 2026-11-28 (was ad22c056a, 2026-11-25)
 const upstream = process.env.UPSTREAM_DIR ?? join(root, '.upstream-ieum')
 const APPS = (process.env.APPS ?? 'docs,slides,sheets,pdf,hwp').split(',') // renderer apps to bundle
 const run = (cmd, args, cwd) => execFileSync(cmd, args, { cwd, stdio: 'inherit' })
@@ -48,9 +48,23 @@ const SOURCE_EDITS = {
   'apps/hwp/src/main/save-plan.ts': [
     // the copy a save keeps of the bytes it replaces goes to AllEditor › Backup (same folders below it), not beside the
     // document, where every saved 한글 file left a .bak in the folders the user browses
-    ["import type { HwpFormat } from '../shared/ipc'\n", "import type { HwpFormat } from '../shared/ipc'\nimport { mkdirSync } from 'node:fs'\n"],
+    ["import type { HwpFormat } from '../shared/ipc'\n", "import type { HwpFormat } from '../shared/ipc'\nimport { mkdirSync, readdirSync, unlinkSync } from 'node:fs'\n"],
     ['export function backupPathFor(path: string): string {\n  return `${path}.bak`\n}',
-     "export function backupPathFor(path: string): string {\n  const docs = '/Documents/'\n  if (!path.startsWith(docs) || path.startsWith(docs + 'Backup/')) return `${path}.bak`\n  const kept = `${docs}Backup/${path.slice(docs.length)}.bak`\n  try { mkdirSync(kept.slice(0, kept.lastIndexOf('/')), { recursive: true }) } catch {}\n  return kept\n}"],
+     "export function backupPathFor(path: string): string {\n" +
+     "  const docs = '/Documents/'\n" +
+     "  if (!path.startsWith(docs) || path.startsWith(docs + 'Backup/')) return `${path}.bak`\n" +
+     "  // AllEditor: one copy per save session, named by its time, the newest 5 of a document kept (Backup/<folder>/<name>.<time>.bak)\n" +
+     "  const d = new Date(), two = (n: number) => String(n).padStart(2, '0')\n" +
+     "  const stamp = `${d.getFullYear()}${two(d.getMonth() + 1)}${two(d.getDate())}-${two(d.getHours())}${two(d.getMinutes())}${two(d.getSeconds())}`\n" +
+     "  const kept = `${docs}Backup/${path.slice(docs.length)}.${stamp}.bak`, dir = kept.slice(0, kept.lastIndexOf('/'))\n" +
+     "  try { mkdirSync(dir, { recursive: true }) } catch {}\n" +
+     "  try {\n" +
+     "    const base = path.slice(path.lastIndexOf('/') + 1) + '.'\n" +
+     "    const mine = readdirSync(dir).map(String).filter((n) => n.startsWith(base) && /\\.(\\d{8}-\\d{6}\\.)?bak$/.test(n)).sort()\n" +
+     "    for (const n of mine.slice(0, Math.max(0, mine.length - 4))) { try { unlinkSync(`${dir}/${n}`) } catch {} }\n" +
+     "  } catch {}\n" +
+     "  return kept\n" +
+     "}"],
   ],
   'apps/hwp/src/renderer/save-flow.ts': [
     // the main process tells an autosave from a Save: an imported .hwp asks for its .hwpx name only on a Save
@@ -138,6 +152,12 @@ const SOURCE_EDITS = {
      "      host.style.transformOrigin = 'top left'\n      host.style.transform = `scale(${s})`\n      host.style.width = `${w}px`\n      host.style.height = `${h}px`\n      host.style.flex = 'none'\n      host.style.margin = `0 ${w * s - w}px ${h * s - h}px 0`\n    }"],
   ],
   'apps/docs/src/renderer/App.tsx': [
+    // leaving Read Mode (Esc, the viewer's 편집) made the document read as unsaved: tiptap's setEditable reports an
+    // update by default, and every update marks the document changed. Switching editability is no change of the text.
+    ['    editor.setEditable(!readMode && !isProtected)\n', '    editor.setEditable(!readMode && !isProtected, false) // AllEditor: no update, no unsaved mark\n'],
+    // the viewer (전체보기, and the iPhone's view-first opening) shows a document that cannot be edited there; leaving
+    // it still left Word marked unsaved. The viewer clears the mark when the document was clean on entering.
+    ['    const offCheck = window.desktop.onCloseCheck?.(() => {\n', '    ;(window as any).__aeMarkClean = () => { dirtyRef.current = false; anyDirtyRef.current = false }\n    const offCheck = window.desktop.onCloseCheck?.(() => {\n'],
     ["                {Math.round(zoom)}%\n              </button>\n            </div>\n          </footer>",
      "                {Math.round(zoom)}%\n              </button>\n" +
      "              <button\n                className=\"zoom-btn ae-fit-width\"\n                data-tip={lang === 'ko' ? '폭 맞춤' : 'Fit to width'}\n                aria-label={lang === 'ko' ? '폭 맞춤' : 'Fit to width'}\n                disabled={!doc}\n                onClick={() => zoomFit('width')}\n              >\n" +
@@ -291,13 +311,18 @@ RUNTIMES.hwp = {
   preload: PRINT_WASM,
 }
 function prepareHwpStudio() {
-  const ieumIos = join(root, 'ieumoffice-ios')
-  run('npm', ['run', 'studio', '-w', '@genoffice/hwp'], ieumIos)
-  // the HWP renderer's own SDK patch (sdk-scheme) must allow office:// too: use AllEditor's patch list
-  cpSync(join(ieumIos, 'apps/hwp/scripts/rhwp-patches.mjs'), join(upstream, 'apps/hwp/scripts/rhwp-patches.mjs'))
-  const dst = join(upstream, 'apps/hwp/public/studio')
-  rmSync(dst, { recursive: true, force: true })
-  cpSync(join(ieumIos, 'apps/hwp/public/studio'), dst, { recursive: true })
+  // the studio is built from the same 이음오피스 checkout as the 한글 tab around it (their bridge must match), with
+  // AllEditor's overlay on top (shim/hwp-studio/README.md)
+  const overlay = join(root, 'shim/hwp-studio'), hwp = join(upstream, 'apps/hwp')
+  for (const [f, to] of [['rhwp-patches.mjs', 'scripts'], ['build-studio.mjs', 'scripts'], ['agent-plugin.mjs', 'studio-plugin'], ['ribbon.mjs', 'studio-plugin']]) {
+    cpSync(join(overlay, f), join(hwp, to, f))
+  }
+  // rhwp's source for the studio: reuse the copy already downloaded for the iOS app when the checkout has none
+  const cache = 'node_modules/.cache/rhwp-studio'
+  if (!existsSync(join(hwp, cache)) && existsSync(join(root, 'ieumoffice-ios/apps/hwp', cache))) {
+    cpSync(join(root, 'ieumoffice-ios/apps/hwp', cache), join(hwp, cache), { recursive: true })
+  }
+  run('npm', ['run', 'studio', '-w', '@genoffice/hwp'], upstream)
 }
 // bundled fonts: the folder the 한글 editor reads its font files from (studio/fonts); every editor shares it
 function copyBundledFonts(studioDir) {
@@ -332,7 +357,7 @@ start('${app}', (open) => { ${rt.code} }, ${JSON.stringify(rt.preload ?? PRINT_W
   writeFileSync(idx, readFileSync(idx, 'utf8').replace('<head>', '<head><script src="./runtime.js"></script>').replace(/script-src 'self'( 'wasm-unsafe-eval')?/, "script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'").replace(/connect-src 'self'/, "connect-src 'self' https: wss: blob: data:")
     // iPhone: a tap into small text (the document) zoomed the whole screen in, and only a double tap outside zoomed it
     // back; the page keeps its scale (a pinch zooms the document inside the editor, shim/runtime/pinch.ts)
-    .replace(/<meta name="viewport" content="[^"]*"/, '<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"'))
+    .replace(/<meta name="viewport" content="[^"]*"/, '<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content"'))
 }
 
 // 2b. AllEditor branding: the AI panel / ribbon entry read "AI", not the upstream product name "Genspark".

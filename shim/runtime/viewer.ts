@@ -7,9 +7,11 @@
 // Portrait and landscape both work (the iPad is not locked to landscape any more).
 
 const ko = () => { try { return (JSON.parse(localStorage.getItem('alleditor.settings') || '{}').language ?? 'ko') !== 'en' } catch { return true } }
-const key = (k: string, mods: Partial<KeyboardEventInit> = {}) => {
+const key = (k: string, mods: Partial<KeyboardEventInit> = {}, toWindowOnly = false) => {
   const init: KeyboardEventInit = { key: k, code: k, bubbles: true, cancelable: true, composed: true, ...mods }
-  // one event, bubbling from the focused element to the window, where the editors listen
+  // one event, bubbling from the focused element to the window, where the editors listen. Leaving Word's read mode
+  // starts at the document instead: its text editor, given Esc itself, changes the document once (then unsaved)
+  if (toWindowOnly) { document.dispatchEvent(new KeyboardEvent('keydown', init)); return }
   ;(document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', init))
 }
 
@@ -21,6 +23,8 @@ html.ae-viewer .read-exit,html.ae-viewer [class*="present-exit"],html.ae-viewer 
   width:40px;height:40px;border-radius:20px;border:0;background:rgba(0,0,0,.45);color:#fff;font:600 18px/40px -apple-system,system-ui,sans-serif;
   backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);display:none;padding:0}
 html.ae-viewer #ae-viewer-exit{display:block}
+/* iPhone, view first: the way out is 편집 */
+#ae-viewer-exit.ae-edit{width:auto;padding:0 16px;font-size:15px;background:#2b6cd4}
 #ae-viewer-page{position:fixed;z-index:2147483000;bottom:calc(env(safe-area-inset-bottom,0px) + 12px);left:50%;transform:translateX(-50%);
   padding:4px 12px;border-radius:12px;background:rgba(0,0,0,.45);color:#fff;font:500 13px -apple-system,system-ui,sans-serif;display:none;pointer-events:none}
 html.ae-viewer #ae-viewer-page{display:block}
@@ -77,11 +81,17 @@ export function installViewer(app: string) {
     }
   }
 
-  const enter = () => {
+  let cleanOnEnter = false
+  const enter = (edit = false) => {
     if (on) return
     on = true
+    // Word marks itself unsaved on leaving its read mode; a document clean now is made clean again on leaving
+    if (app === 'docs') void Promise.resolve((globalThis as any).__aeDirty?.()).then((d) => { cleanOnEnter = d === false }, () => { cleanOnEnter = false })
     document.documentElement.classList.add('ae-viewer')
-    exitBtn.setAttribute('aria-label', ko() ? '전체보기 닫기' : 'Close full view')
+    // opened for reading first (iPhone): the button that leaves the view is 편집
+    exitBtn.classList.toggle('ae-edit', edit)
+    exitBtn.textContent = edit ? (ko() ? '편집' : 'Edit') : '✕'
+    exitBtn.setAttribute('aria-label', edit ? (ko() ? '편집하기' : 'Edit') : ko() ? '전체보기 닫기' : 'Close full view')
     if (app === 'docs') key('F5')
     else if (app === 'pdf') key('F5', { ctrlKey: true })
     else if (app === 'slides') key('F5', { shiftKey: true })
@@ -92,7 +102,8 @@ export function installViewer(app: string) {
     if (!on) return
     on = false
     document.documentElement.classList.remove('ae-viewer')
-    if (app === 'docs' || app === 'pdf' || app === 'slides') key('Escape')
+    if (app === 'docs') { key('Escape', {}, true); if (cleanOnEnter) for (const ms of [300, 1200]) setTimeout(() => (globalThis as any).__aeMarkClean?.(), ms) }
+    else if (app === 'pdf' || app === 'slides') key('Escape')
     if (app === 'hwp') studioDoc()?.defaultView?.postMessage({ type: 'ae-viewer', on: false }, '*')
     if (tellHome) try { window.parent.postMessage({ type: 'ae-viewer-exit' }, '*') } catch {}
     setTimeout(() => window.dispatchEvent(new Event('resize')), 120)
@@ -100,8 +111,8 @@ export function installViewer(app: string) {
   exitBtn.onclick = () => exit()
 
   addEventListener('message', (e) => {
-    const d = e.data as { type?: string; on?: boolean } | null
-    if (d?.type === 'ae-viewer') { if (d.on) enter(); else exit(false) }
+    const d = e.data as { type?: string; on?: boolean; edit?: boolean } | null
+    if (d?.type === 'ae-viewer') { if (d.on) enter(!!d.edit); else exit(false) }
   })
   // the editors' own Esc (leaving the show) ends the viewer too
   addEventListener('keydown', (e) => { if (on && e.key === 'Escape' && e.isTrusted) exit() }, true)
