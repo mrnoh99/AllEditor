@@ -34,7 +34,7 @@ const lang = () => sGet('language', 'ko') as string
 const t = (k: string) => tr(lang(), k)
 
 // ---- tabs ----
-interface Tab { id: string; kind: 'home' | 'settings' | 'app'; app?: string; path?: string; title: string; /** the copy of a file picked from outside AllEditor */ importOf?: string }
+interface Tab { id: string; kind: 'home' | 'settings' | 'app'; app?: string; path?: string; title: string; /** last time it was the open tab */ used?: number; /** the copy of a file picked from outside AllEditor */ importOf?: string }
 const TABS_KEY = 'alleditor.tabs'
 let tabs: Tab[] = []
 let active = ''
@@ -70,7 +70,27 @@ function addTab(tab: Omit<Tab, 'id'>, focus = true): Tab {
     $('panes').append(f); frames.set(t2.id, f)
   }
   if (focus) activate(t2.id); else renderBar()
+  if (t2.kind === 'app') void trimTabs(t2)
   return t2
+}
+// iPhone: an editor tab holds a whole document in memory, and iOS ends an app that takes too much of a phone's.
+// At most PHONE_TABS documents stay open; opening another closes the one used longest ago (asking first when it has
+// unsaved changes, as any close does).
+const PHONE_TABS = 3
+const onPhone = () => Math.min(screen.width, screen.height) < 600
+async function trimTabs(keep: Tab) {
+  if (!onPhone()) return
+  for (let guard = 0; guard < 5; guard++) {
+    const docs = tabs.filter((x) => x.kind === 'app')
+    if (docs.length <= PHONE_TABS) return
+    const old = docs.filter((x) => x !== keep && x.id !== active).sort((a, b) => (a.used ?? 0) - (b.used ?? 0))[0]
+    if (!old) return
+    await closeTab(old.id)
+    if (tabs.includes(old)) return // kept (its close was cancelled)
+    const ko = lang() === 'ko'
+    const x = el('div', 'toast', ko ? `iPhone에서는 문서를 ${PHONE_TABS}개까지 엽니다. '${old.title}'을(를) 닫았습니다.` : `On an iPhone up to ${PHONE_TABS} documents stay open; '${old.title}' was closed.`)
+    document.body.append(x); setTimeout(() => x.remove(), 2600)
+  }
 }
 async function closeTab(id: string) {
   const tab = tabs.find((x) => x.id === id); if (!tab || tab.kind === 'home') return
@@ -227,6 +247,7 @@ async function settleImport(x: Tab): Promise<boolean> {
 }
 function activate(id: string) {
   active = id
+  { const t = tabs.find((x) => x.id === id); if (t) t.used = Date.now() }
   for (const [fid, f] of frames) f.hidden = fid !== id
   for (const ph of Array.from(document.querySelectorAll<HTMLElement>('.pane-wait'))) ph.hidden = ph.dataset.tab !== id
   const tab = tabs.find((x) => x.id === id)!
