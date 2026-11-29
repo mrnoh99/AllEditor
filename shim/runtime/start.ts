@@ -13,12 +13,14 @@ import { USER_ROOT } from './fs'
 import { typedPath } from './folders'
 import { showLoading } from './loading'
 import { installDiag } from './diag'
+import { installDictationInsert } from './dictation-insert'
 import { installPencilUi } from './pencil-ui'
 import { installCloseGuard } from './close-guard'
 import { installKeyboardBar } from './kb-bar'
 
 export function start(app: string, register: (open: string | null) => void, preload: Array<[string, string]> = []) {
   installDiag(app) // errors are kept for 설정 › 진단 정보
+  installDictationInsert() // 받아쓰기 (the home's 🎤) writes at this document's cursor
   installPencilUi() // the pencil neither selects menu words nor writes into toolbar fields
   installKeyboardBar() // iPhone: undo, redo, bold, italic, underline right above the keyboard
   // a document picked from outside AllEditor is a copy (home: ?import=1); a .hwp copy is first saved as .hwpx

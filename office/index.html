@@ -23,6 +23,10 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
 .tab:not(.on) .tl{color:var(--mut)}
 .send{margin-left:auto;flex:none;padding:6px 12px;font-size:14px;font-weight:600;color:var(--acc);white-space:nowrap}
 .send+.gear{margin-left:0}
+.micbtn{margin-left:auto;flex:none;display:flex;align-items:center;gap:5px;padding:6px 10px;font-size:14px;font-weight:600;color:var(--acc)}
+.micbtn.on{color:#ff3b30}
+.micbtn+.viewbtn,.micbtn+.gear{margin-left:0}
+#tabs.phone .micbtn{margin-left:0;padding:8px}#tabs.phone .micbtn span{display:none}
 .viewbtn{margin-left:auto;flex:none;display:flex;align-items:center;gap:5px;padding:6px 10px;font-size:14px;font-weight:600;color:var(--acc)}
 .viewbtn+.send{margin-left:0}
 body.ae-viewing #tabs{display:none}
@@ -69,7 +73,7 @@ body.ae-viewing #tabs{display:none}
 .tree-body{margin:2px 0 8px 18px}
 .tree-body > .files{margin-top:4px}
 #tabs .tl{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
-@media(max-width:600px){#tabs .viewbtn span,#tabs .send span{display:none}#tabs .send .ic{display:inline}#tabs .tab{max-width:150px}#tabs .viewbtn,#tabs .send{padding-left:8px;padding-right:8px}}
+@media(max-width:600px){#tabs .micbtn span,#tabs .viewbtn span,#tabs .send span{display:none}#tabs .send .ic{display:inline}#tabs .tab{max-width:150px}#tabs .viewbtn,#tabs .send{padding-left:8px;padding-right:8px}}
 .pane-wait{position:absolute;inset:0;z-index:2;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;background:var(--bg);color:var(--text, inherit);font:15px -apple-system,system-ui,sans-serif;opacity:.85}
 .pane-wait[hidden]{display:none}
 .pane-wait .spin{width:34px;height:34px;border-radius:50%;border:3px solid rgba(43,108,212,.2);border-top-color:#2b6cd4;animation:ae-spin .9s linear infinite}

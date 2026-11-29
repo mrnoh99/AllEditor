@@ -48,6 +48,7 @@ public final class AllEditorOfficePlugin: Plugin, WKNavigationDelegate {
         aeKeepWebViewFilling(webview) // the web view follows the window's size (AllEditorDialogs.swift)
         aeInstallScribbleGate(webview) // pencil handwriting only on document text, not on toolbar fields
         aeInstallPencilTap(webview) // Apple Pencil double tap: pen ⇄ eraser in the PDF editor
+        aeInstallDictation(webview) // 받아쓰기 by the app itself; no iPadOS shortcuts bar (AllEditorDictation.swift)
         aeSetupICloudDocuments()
     }
 

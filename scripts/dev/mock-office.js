@@ -57,6 +57,7 @@ http.createServer((req, res) => {
         else if (plugin === 'AEAi' && method === 'export') { const ids = [...new Set([...Object.keys(ai.keys), ...Object.keys(ai.models)])]; out = { provider: ['auto', 'chatgpt'].includes(ai.selected) ? (Object.keys(ai.keys)[0] ?? 'gemini') : ai.selected, providers: Object.fromEntries(ids.map((k) => [k, { apiKey: ai.keys[k] ?? '', model: ai.models[k] ?? '' }])) } }
         else if (plugin === 'AEApp' && method === 'version') out = { version: '1.0.0', build: 'mock' }
         // 설정 › 문서 저장 위치, and the device's memory (AE_MOCK_MEMORY_GB: a phone of that size; the open-size limit)
+        else if (plugin === 'AEDictation') out = { ok: true } // the test posts the recognized words itself
         else if (plugin === 'AEStorage' && method === 'info') out = { kind: 'local', chosen: 'local', path: DOCS, label: 'mock', icloudAvailable: false, ...(process.env.AE_MOCK_MEMORY_GB ? { memory: Number(process.env.AE_MOCK_MEMORY_GB) * 2 ** 30 } : {}) }
         else if (plugin === 'AEPdf') out = { data: Buffer.from('%PDF-1.4 mock').toString('base64') }
         else if (plugin === 'AEPrint') out = { via: 'mock', completed: true }

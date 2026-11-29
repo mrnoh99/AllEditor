@@ -1,4 +1,8 @@
 <!-- IEUM_MOBILE_IOS_PLIST_START -->
+  <key>NSMicrophoneUsageDescription</key>
+  <string>받아쓰기(메뉴의 마이크)로 말한 내용을 문서에 쓰려면 마이크가 필요합니다. (Needed to write what you say into the document.)</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>받아쓰기로 말한 내용을 글자로 바꾸는 데 Apple의 음성 인식을 씁니다. (Apple speech recognition turns what you say into text.)</string>
   <key>LSSupportsOpeningDocumentsInPlace</key>
   <true/>
   <key>ITSAppUsesNonExemptEncryption</key>
