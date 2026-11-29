@@ -356,7 +356,12 @@ for (const app of APPS) {
   run('npx', ['vite', 'build', '--config', 'vite.renderer.config.ts', '--outDir', out,
     '--emptyOutDir', '--base', `./`], appDir)
   if (app === 'sheets') cpSync(join(root, 'dist/xlsx.wasm'), join(out, 'xlsx.wasm'))
-  if (app === 'hwp') copyBundledFonts(join(out, 'studio'))
+  if (app === 'hwp') {
+    copyBundledFonts(join(out, 'studio'))
+    // the 한글 engine (rhwp's wasm) starts downloading with the studio page, not after its script has run
+    const sIdx = join(out, 'studio/index.html'), wasm = readdirSync(join(out, 'studio/assets')).find((n) => /^rhwp_bg-.*\.wasm$/.test(n))
+    if (wasm) writeFileSync(sIdx, readFileSync(sIdx, 'utf8').replace('<head>', `<head><link rel="preload" href="./assets/${wasm}" as="fetch" type="application/wasm" crossorigin>`))
+  }
   const rt = RUNTIMES[app]
   await bundleRuntime({
     upstream, outfile: join(out, 'runtime.js'), appendExports: {},

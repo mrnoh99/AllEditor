@@ -9,16 +9,21 @@ import fs from './fs'
 const scriptSrc: string = (document.currentScript as HTMLScriptElement | null)?.src || location.href
 
 let instP: Promise<{ x: any; mem: () => WebAssembly.Memory; root: Map<string, any> }> | null = null
+// the engine (7 MB) is fetched and compiled as soon as the Excel page starts, while the editor sets itself up: the
+// first sheet used to wait for it (on a phone, about a second after the page was ready)
+let modP: Promise<WebAssembly.Module> | null = null
+const compile = () => (modP ??= (async () => WebAssembly.compile(await (await ((globalThis as any).__realFetch ?? fetch)(new URL('xlsx.wasm', scriptSrc).href)).arrayBuffer()))())
+if (/\/sheets\//.test(location.pathname)) setTimeout(() => { compile().catch(() => { modP = null }) }, 0)
 function load() {
   return (instP ??= (async () => {
-    const bytes = await (await (globalThis as any).__realFetch(new URL('xlsx.wasm', scriptSrc).href)).arrayBuffer()
+    const mod = await compile()
     const root = new Map<string, any>()
     const wasi = new WASI([], ['TMPDIR=/tmp'], [], )
     const pre = new PreopenDirectory('/', root)
     // stdin empty; stdout / stderr (engine diagnostics, panic messages) go to the console
     ;(wasi as any).fds = [new OpenFile(new WFile([])), ConsoleStdout.lineBuffered((m: string) => console.log('[xlsx]', m)),
       ConsoleStdout.lineBuffered((m: string) => console.warn('[xlsx]', m)), pre]
-    const { instance } = await WebAssembly.instantiate(bytes, { wasi_snapshot_preview1: (wasi as any).wasiImport })
+    const instance = await WebAssembly.instantiate(mod, { wasi_snapshot_preview1: (wasi as any).wasiImport })
     ;(wasi as any).inst = instance
     const x: any = instance.exports
     return { x, mem: () => x.memory as WebAssembly.Memory, root }
