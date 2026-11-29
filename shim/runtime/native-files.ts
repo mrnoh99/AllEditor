@@ -137,5 +137,8 @@ export const nativeAppVersion = () => (appPlugin as any).version() as Promise<{ 
 // ---- AEAi: the app's one AI setting (이음오피스 store in Rust, keys sealed); see src-tauri/src/office.rs ----
 export interface AiSnapshot { selectedProvider: string; modelByProvider: Record<string, string>; configuredProviders: Record<string, { hasKey: boolean; models: string[] }> }
 interface AEAi { get(): Promise<AiSnapshot>; set(o: { provider: string; apiKey?: string; model?: string }): Promise<AiSnapshot>; export(): Promise<{ provider: string; providers: Record<string, { apiKey: string; model: string }> }> }
+// 받아쓰기: the app listens with Apple's speech recognition; words come as window messages {type:'ae-dictation'}
+interface AEDictation { start(o: { lang: string }): Promise<unknown>; stop(): Promise<unknown> }
+export const nativeDictation = bridge<AEDictation>('AEDictation')
 const aiPlugin = bridge<AEAi>('AEAi')
 export const nativeAi = { get: () => aiPlugin.get(), set: (o: { provider: string; apiKey?: string; model?: string }) => aiPlugin.set(o), export: () => aiPlugin.export() }

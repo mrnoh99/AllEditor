@@ -4,7 +4,7 @@ import { AI_PROVIDERS, defaultAiSettings, sanitizeAiSettings } from '@genoffice/
 import { LANGS, tr } from './i18n'
 import { convertIwork, IWORK_EXT } from '../iwork/convert'
 import { getPrinters, setPrinters, restorePrinters, restoreSettings, backupSettings, sendToPrinter, testPdf, type PrinterCfg } from '../runtime/print'
-import { nativeShare, nativeAi, isTauriOffice, nativeAppVersion, nativeRename, nativePickDocument, nativeStorageInfo, nativeSetStorage, Filesystem, Directory, readFileBytes, type AiSnapshot } from '../runtime/native-files'
+import { nativeDictation, nativeShare, nativeAi, isTauriOffice, nativeAppVersion, nativeRename, nativePickDocument, nativeStorageInfo, nativeSetStorage, Filesystem, Directory, readFileBytes, type AiSnapshot } from '../runtime/native-files'
 import { openExternalUrl } from '../runtime/electron'
 import { typedPath, relName, KIND_FOLDERS } from '../runtime/folders'
 import { installDiag } from '../runtime/diag'
@@ -13,6 +13,7 @@ import { pruneBackups, renderCleanup, renderDiagnostics, renderVersions } from '
 import { showGuide, renderAbout } from './about'
 import { walkAll, searchInside, type Row } from './files'
 import { notebookPdf, type Paper } from '../runtime/notebook-paper'
+import { insertDictated } from '../runtime/dictation-insert'
 
 const APP_BY_EXT: Record<string, string> = {
   docx: 'docs', dotx: 'docs', doc: 'docs', dot: 'docs', odt: 'docs', ott: 'docs', hwp: 'hwp', hwpx: 'hwp',
@@ -106,6 +107,7 @@ function renderPhoneBar(bar: HTMLElement) {
       cur.viewing = v; renderBar()
     }))
     if (!cur.viewing) bar.append(btn('pb-btn', 'Aa', ko ? '리본 펼치기·접기' : 'Show or hide the ribbon', () => w()?.postMessage({ type: 'ae-ribbon', toggle: true }, '*')))
+    const mic = micButton(); if (mic) bar.append(mic)
     bar.append(btn('pb-btn', '⋯', ko ? '문서 메뉴' : 'Document menu', () => phoneDocMenu(cur)))
     return
   }
@@ -115,6 +117,75 @@ function renderPhoneBar(bar: HTMLElement) {
   if (open && cur?.kind === 'home') bar.append(btn('pb-doc', `${open.title} ›`, ko ? '열린 문서로' : 'Back to the open document', () => activate(open.id)))
   if (cur?.kind !== 'settings') bar.append(btn('gear', '⚙', t('settings'), () => addTab({ kind: 'settings', title: t('settings') })))
 }
+// ---- 받아쓰기: 🎤 in the top bar. The app listens itself (AllEditorDictation.swift; iPadOS's own dictation wrote
+// nothing in the app), shows the words as they come, and on 완료 puts them at the open document's cursor ----
+let dict: { box: HTMLElement; text: string; tab: Tab | null; cancelled: boolean; stopping: boolean } | null = null
+const MIC_SVG = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4M8 22h8"/></svg>'
+function micButton(): HTMLElement | null {
+  if (!isTauriOffice()) return null
+  const ko = lang() === 'ko'
+  const b = el('button', 'micbtn' + (dict ? ' on' : ''))
+  b.innerHTML = MIC_SVG + `<span>${dict ? (ko ? '듣는 중' : 'Listening') : (ko ? '받아쓰기' : 'Dictate')}</span>`
+  b.setAttribute('aria-label', dict ? (ko ? '받아쓰기 끝내기' : 'Stop dictation') : (ko ? '받아쓰기 (말한 내용을 커서 위치에 씁니다)' : 'Dictate (writes what you say at the cursor)'))
+  // the document keeps its cursor: the button never takes focus
+  b.addEventListener('pointerdown', (e) => e.preventDefault())
+  b.addEventListener('mousedown', (e) => e.preventDefault())
+  b.onclick = () => void toggleDictation()
+  return b
+}
+async function toggleDictation() {
+  if (dict) { finishDictation(false); return }
+  const ko = lang() === 'ko'
+  const cur = tabs.find((x) => x.id === active)
+  const box = el('div', 'ae-dict')
+  const head = el('div', 'ae-dict-head', ko ? '🎤 듣는 중… 말씀하세요' : '🎤 Listening… speak now')
+  const said = el('div', 'ae-dict-text', '')
+  const row = el('div', 'ae-ask-row')
+  const cancel = el('button', '', ko ? '취소' : 'Cancel'), done = el('button', 'primary', ko ? '완료 · 넣기' : 'Done · insert')
+  for (const x of [cancel, done]) { x.addEventListener('pointerdown', (e) => e.preventDefault()); x.addEventListener('mousedown', (e) => e.preventDefault()) }
+  cancel.onclick = () => finishDictation(true); done.onclick = () => finishDictation(false)
+  row.append(cancel, el('span', 'gap'), done)
+  box.append(head, said, row)
+  dict = { box, text: '', tab: cur?.kind === 'app' ? cur : null, cancelled: false, stopping: false }
+  document.body.append(box); renderBar()
+  try { await nativeDictation.start({ lang: ko ? 'ko-KR' : 'en-US' }) } catch (e: any) {
+    const m = String(e?.message ?? e)
+    endDictation()
+    alert(/denied/.test(m)
+      ? (ko ? '받아쓰기에 마이크와 음성 인식 허용이 필요합니다.\n설정 › 개인정보 보호 및 보안 › 마이크 / 음성 인식에서 AllEditor를 켜 주세요.' : 'Dictation needs the microphone and speech recognition.\nTurn AllEditor on in Settings › Privacy & Security › Microphone / Speech Recognition.')
+      : (ko ? '받아쓰기를 시작하지 못했습니다: ' : 'Dictation could not start: ') + m)
+  }
+}
+/** 완료: the last words are recognized, then written (a final message follows); 취소: nothing is written */
+function finishDictation(cancel: boolean) {
+  if (!dict || dict.stopping) { if (dict && cancel) endDictation(); return }
+  dict.cancelled = cancel; dict.stopping = true
+  dict.box.querySelector('.ae-dict-head')!.textContent = lang() === 'ko' ? (cancel ? '취소하는 중…' : '마무리하는 중…') : (cancel ? 'Cancelling…' : 'Finishing…')
+  void nativeDictation.stop().catch(() => {})
+  // a final answer that never comes does not keep the box open
+  const d = dict
+  setTimeout(() => { if (dict === d) deliverDictation() }, 4000)
+}
+function deliverDictation() {
+  const d = dict; if (!d) return
+  const text = d.text.trim()
+  endDictation()
+  if (d.cancelled || !text) return
+  const w = d.tab ? (frames.get(d.tab.id)?.contentWindow as Window | null) : null
+  if (w && d.tab && tabs.includes(d.tab)) w.postMessage({ type: 'ae-dictation-insert', text }, '*')
+  else if (!insertDictated(text)) { try { void navigator.clipboard?.writeText(text) } catch {} ; toastMsg(lang() === 'ko' ? '쓸 곳이 없어 클립보드에 복사했습니다' : 'Nowhere to write: copied to the clipboard') }
+}
+function endDictation() { dict?.box.remove(); dict = null; renderBar() }
+function toastMsg(text: string) { const m = el('div', 'toast', text); document.body.append(m); setTimeout(() => m.remove(), 2500) }
+addEventListener('message', (e) => {
+  const m = e.data as { type?: string; text?: string; final?: boolean; error?: string } | null
+  if (m?.type === 'ae-dictation-inserted' && (m as any).ok === false) toastMsg(lang() === 'ko' ? '문서에서 쓸 곳을 찾지 못했습니다. 글자를 쓸 곳을 한 번 누른 뒤 다시 해 주세요.' : 'No place to write in the document: tap where the text goes, then try again.')
+  if (m?.type !== 'ae-dictation' || !dict) return
+  if (typeof m.text === 'string' && m.text) { dict.text = m.text; dict.box.querySelector('.ae-dict-text')!.textContent = m.text }
+  if (m.error && !dict.text) { const ko = lang() === 'ko'; endDictation(); toastMsg(ko ? '알아듣지 못했습니다' : 'Nothing was recognized'); return }
+  if (m.final) deliverDictation()
+})
+
 /** the iPhone's document menu, a sheet from the bottom */
 function phoneDocMenu(x: Tab) {
   const ko = lang() === 'ko'
@@ -312,6 +383,10 @@ function askSave(name: string, note: string, unsaved = false): Promise<'save' | 
 .ae-ask-row{display:flex;gap:8px;align-items:center}.ae-ask-row .gap{flex:1}
 .ae-ask-row button{border:1px solid rgba(128,128,128,.35);background:transparent;color:inherit;border-radius:9px;padding:8px 14px;font:inherit}
 .ae-ask-row button.primary{background:#2b6cd4;border-color:#2b6cd4;color:#fff}.ae-ask-row button.danger{color:#d33}
+.ae-dict{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom,0px) + 24px);transform:translateX(-50%);z-index:3100;width:min(560px,calc(100vw - 32px));
+  background:var(--card,#fff);color:var(--text,#111);border-radius:14px;box-shadow:0 10px 40px rgba(0,0,0,.3);padding:14px 16px 12px;font:15px -apple-system,system-ui,sans-serif}
+.ae-dict-head{font-weight:600;margin-bottom:6px;color:#ff3b30}.ae-dict-text{min-height:44px;max-height:30vh;overflow:auto;line-height:1.45;margin-bottom:10px;white-space:pre-wrap}
+@media (prefers-color-scheme:dark){.ae-dict{background:#2c2c2e;color:#f2f2f7}}
 .ae-nb-row{display:flex;gap:8px;flex-wrap:wrap;margin:4px 0 12px}
 .ae-nb-opt{flex:1;min-width:72px;border:1px solid rgba(128,128,128,.35);background:transparent;color:inherit;border-radius:9px;padding:10px 8px;font:inherit}
 .ae-nb-opt.on{border-color:#2b6cd4;background:rgba(43,108,212,.12);color:#2b6cd4;font-weight:600}
@@ -509,6 +584,8 @@ function renderBar() {
     bar.append(b)
   }
   const cur = tabs.find((x) => x.id === active)
+  const mic = micButton()
+  if (mic) bar.append(mic)
   if (cur?.kind === 'app') {
     const view = el('button', 'viewbtn')
     view.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/></svg><span>' + (lang() === 'ko' ? '전체보기' : 'Full view') + '</span>'
