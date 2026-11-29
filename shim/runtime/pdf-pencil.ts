@@ -58,6 +58,11 @@ html:not([data-device='phone']) #ae-pen,html:not([data-device='phone']) #ae-hl,h
 .ae-pop-dot{width:18px;height:18px;border-radius:9px;flex:none;border:1px solid rgba(0,0,0,.15)}
 .ae-pop-line{width:26px;flex:none;display:flex;align-items:center}.ae-pop-line i{display:block;width:100%;background:currentColor;border-radius:3px}
 .ae-pop-size{width:26px;height:24px;flex:none;display:flex;align-items:center;justify-content:center}.ae-pop-size i{display:block;border-radius:50%;border:1.5px solid currentColor}
+.ae-pick{position:fixed;z-index:1400;pointer-events:none;border:2px dashed #0a84ff;border-radius:6px;background:rgba(10,132,255,.08)}
+.ae-pick-ask{position:fixed;z-index:10001;display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:12px;
+  background:var(--chrome-bg,var(--surface,#fff));color:inherit;border:1px solid rgba(128,128,128,.3);box-shadow:0 8px 28px rgba(0,0,0,.2);font-size:14px}
+.ae-pick-ask button{padding:7px 14px;border-radius:8px;border:1px solid rgba(128,128,128,.35);background:none;color:inherit;font-size:14px}
+.ae-pick-ask button.yes{background:#ff3b30;border-color:#ff3b30;color:#fff;font-weight:600}
 .ae-pop-sep{height:1px;margin:4px 6px;background:rgba(128,128,128,.3)}
 html.ae-erasing .pdf-scroll{cursor:cell}
 html.ae-erasing .pdf-scroll .textLayer{pointer-events:none}
@@ -218,6 +223,7 @@ let eraserButton: HTMLButtonElement | null = null
 function setEraser(on: boolean) {
   eraserOn = on
   document.documentElement.classList.toggle('ae-erasing', on)
+  if (!on) (window as any).__aeClearPick?.() // marks picked and not removed are let go
   if (on && inkArmed()) setInk(false)
   eraserButton?.classList.toggle('on', on)
 }
@@ -226,25 +232,84 @@ export function installPdfPencil() {
   let pencilSeen = false
   let penPointer: number | null = null
 
-  // eraser on: the Pencil or a finger rubbing over the page deletes every stroke it touches
+  // eraser on: the Pencil or a finger rubbed over the page picks every mark it touches (pen strokes, lines, boxes, text
+  // highlights — of this session or saved in the file), each outlined; on lifting, a small box asks whether to remove
+  // them, and 지우기 removes them all in one undo step. Picking is quick even on a 200 MB PDF (nothing is redrawn
+  // until the answer); cutting strokes point by point was too slow there.
+  type Picked = { key: string; rect: { left: number; top: number; width: number; height: number }; drawingId?: string; markupId?: string; annot?: any }
+  const picked = new Map<string, Picked>()
+  const marks: HTMLElement[] = []
+  let ask: HTMLElement | null = null
+  const clearPick = () => { picked.clear(); for (const m of marks.splice(0)) m.remove(); ask?.remove(); ask = null }
+  const outline = (it: Picked) => {
+    const m = document.createElement('div'); m.className = 'ae-pick'
+    const pad = 4
+    Object.assign(m.style, { left: `${it.rect.left - pad}px`, top: `${it.rect.top - pad}px`, width: `${it.rect.width + pad * 2}px`, height: `${it.rect.height + pad * 2}px` })
+    document.body.append(m); marks.push(m)
+  }
+  let picking = false
+  const pickAt = async (x: number, y: number, fresh: boolean) => {
+    const size = Number((window as any).__aeEraserSize) || 12
+    const g = strokeAt(x, y)
+    const id = g?.getAttribute('data-ae-id')
+    let it: Picked | null = null
+    if (g && id) { const r = g.getBoundingClientRect(); it = { key: 'd' + id, drawingId: id, rect: { left: r.left, top: r.top, width: r.width, height: r.height } } }
+    else {
+      const find = (window as any).__aeFindSavedAt as ((x: number, y: number, t: number, f: boolean) => Promise<Picked | null>) | undefined
+      try { it = (await find?.(x, y, size, fresh)) ?? null } catch { it = null }
+    }
+    if (it && !picked.has(it.key)) { picked.set(it.key, it); outline(it) }
+  }
+  const askNow = (x: number, y: number) => {
+    ask?.remove(); ask = null
+    if (!picked.size) return
+    const ko = KO()
+    ask = document.createElement('div'); ask.className = 'ae-pick-ask'
+    const label = document.createElement('span'); label.textContent = ko ? `${picked.size}개 지울까요?` : `Delete ${picked.size}?`
+    const no = document.createElement('button'); no.type = 'button'; no.textContent = ko ? '취소' : 'Cancel'
+    const yes = document.createElement('button'); yes.type = 'button'; yes.className = 'yes'; yes.textContent = ko ? '지우기' : 'Delete'
+    for (const bt of [no, yes]) bt.addEventListener('pointerdown', (e) => e.stopPropagation(), true)
+    no.onclick = clearPick
+    yes.onclick = () => {
+      const n = (window as any).__aeDeleteItems?.([...picked.values()])
+      clearPick()
+      if (n && !bigDoc()) saveSoon()
+    }
+    ask.append(label, no, yes)
+    document.body.append(ask)
+    ask.style.left = `${Math.max(8, Math.min(x - ask.offsetWidth / 2, innerWidth - ask.offsetWidth - 8))}px`
+    ask.style.top = `${y + 24 + ask.offsetHeight > innerHeight - 8 ? y - ask.offsetHeight - 24 : y + 24}px`
+  }
+  // a scroll or zoom moves the marks away from their outlines: the picking starts over
+  addEventListener('scroll', () => { if (picked.size && !picking) clearPick() }, true)
+  ;(window as any).__aeClearPick = clearPick
+
   let rubbing: number | null = null
-  // the points rubbed over, a few pixels apart (a fast rub leaves no bits standing), erased one after another
-  let rubKey = '', last: [number, number] | null = null, running = false
+  let last: [number, number] | null = null, first = true, running = false
   const queue: Array<[number, number]> = []
   const drain = async () => {
     if (running) return
     running = true
-    try { while (queue.length) { const [x, y] = queue.shift()!; await eraseAt(x, y, rubKey) } } finally { running = false }
+    try { while (queue.length) { const [x, y] = queue.shift()!; await pickAt(x, y, first); first = false } } finally { running = false }
   }
   const rub = (e: PointerEvent) => {
     if (!eraserOn) return
+    if (e.target instanceof Element && e.target.closest('.ae-pick-ask')) return
     const onPdf = e.target instanceof Element && !!e.target.closest('.pdf-scroll')
     if (e.type === 'pointerdown') {
       if (!onPdf || e.pointerId === 97) return
-      rubbing = e.pointerId; rubKey = 'ae-erase-' + Date.now(); last = null
+      rubbing = e.pointerId; last = null; first = true; picking = true
+      ask?.remove(); ask = null
     } else if (e.pointerId !== rubbing) return
-    if (e.type === 'pointerup' || e.type === 'pointercancel') { rubbing = null; last = null; e.stopPropagation(); return }
     e.stopPropagation(); e.preventDefault()
+    if (e.type === 'pointerup' || e.type === 'pointercancel') {
+      rubbing = null; last = null
+      const x = e.clientX, y = e.clientY
+      const wait = () => (running || queue.length ? setTimeout(wait, 30) : (picking = false, askNow(x, y)))
+      wait()
+      return
+    }
+    lastPen = Date.now()
     const x = e.clientX, y = e.clientY
     if (last) {
       const n = Math.min(24, Math.floor(Math.hypot(x - last[0], y - last[1]) / Math.max(4, ((window as any).__aeEraserSize ?? 12) * 0.6)))
@@ -256,16 +321,16 @@ export function installPdfPencil() {
   for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'] as const) window.addEventListener(type, rub, true)
   document.addEventListener('touchmove', (e) => { if (eraserOn && rubbing !== null) e.preventDefault() }, { capture: true, passive: false })
 
-  // writing with the Pencil: a finger tap on a stroke erases it (a finger drag still scrolls)
+  // writing with the Pencil: a finger tap on a mark picks it and asks the same way (a finger drag still scrolls)
   let tap: { id: number; x: number; y: number; t: number } | null = null
   const fingerTap = (e: PointerEvent) => {
     if (eraserOn || !pencilSeen || e.pointerType !== 'touch' || !inkArmed()) return
     if (e.type === 'pointerdown') { tap = { id: e.pointerId, x: e.clientX, y: e.clientY, t: e.timeStamp }; return }
     if (!tap || e.pointerId !== tap.id) return
     if (e.type === 'pointerup' && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 10 && e.timeStamp - tap.t < 400) {
-      // no notice for it either (the editor's toast lasts 5 s)
-      document.documentElement.classList.add('ae-quiet-erase')
-      void eraseAt(tap.x, tap.y).finally(() => setTimeout(() => document.documentElement.classList.remove('ae-quiet-erase'), 5500))
+      const { x, y } = tap
+      clearPick(); picking = true
+      void pickAt(x, y, true).finally(() => { picking = false; askNow(x, y) })
     }
     if (e.type !== 'pointermove') tap = null
   }
