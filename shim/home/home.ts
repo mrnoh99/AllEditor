@@ -58,6 +58,7 @@ function addTab(tab: Omit<Tab, 'id'>, focus = true): Tab {
   if (t2.kind === 'app') {
     const f = el('iframe', 'pane')
     f.src = `./${t2.app}/index.html` + (t2.path ? `?open=${encodeURIComponent(t2.path)}` + (t2.importOf ? '&import=1' : '') : '')
+    f.dataset.src = f.src // a big PDF let go while another tab is in front comes back from here (releaseHiddenBig)
     f.setAttribute('allow', 'clipboard-read; clipboard-write')
     f.hidden = true
     // shown from the first moment: the editor's own page takes a second or two before its loading card appears
@@ -250,6 +251,7 @@ async function closeTab(id: string) {
   try { await (f?.contentWindow as any)?.__aeFlush?.() } catch {}
   f?.remove(); frames.delete(id)
   document.querySelector(`.pane-wait[data-tab="${id}"]`)?.remove(); document.querySelector(`.pane-fail[data-tab="${id}"]`)?.remove()
+  released.delete(id)
   const i = tabs.indexOf(tab); tabs.splice(i, 1)
   if (active === id) activate(tabs[Math.max(0, i - 1)].id); else { renderBar(); saveTabs() }
 }
@@ -396,8 +398,43 @@ async function settleImport(x: Tab): Promise<boolean> {
   // the other editors: the copy is the document as it is, kept in AllEditor
   forgetImport(copy); return true
 }
+// iPad: a big PDF (over 30 MB) in a tab that is not in front is saved and let go (its page unloaded): it held most of
+// the memory every tab shares and kept drawing, and writing in another document was slow or did not work. Coming back
+// to the tab opens it again.
+const BIG_TAB = 30e6
+const released = new Set<string>()
+async function releaseHiddenBig(front: string) {
+  for (const t of tabs) {
+    if (t.id === front || t.kind !== 'app' || t.app !== 'pdf' || !t.path || released.has(t.id)) continue
+    let size = 0
+    try { size = Number(fs.statSync(t.path).size) || 0 } catch {}
+    if (size <= BIG_TAB) continue
+    const f = frames.get(t.id), w = f?.contentWindow as any
+    if (!f || !w) continue
+    let dirty = false
+    try { dirty = (await w.__aeDirty?.()) === true } catch {}
+    if (dirty) { let ok = false; try { ok = (await w.__aeSave?.()) === true } catch {} if (!ok) continue }
+    try { await w.__aeFlush?.() } catch {}
+    if (active === t.id) continue // brought back meanwhile
+    released.add(t.id)
+    f.src = 'about:blank'
+  }
+}
+function reopenReleased(t: Tab) {
+  if (!released.has(t.id)) return
+  released.delete(t.id)
+  const f = frames.get(t.id); if (!f?.dataset.src) return
+  const ph = el('div', 'pane-wait'); ph.dataset.tab = t.id
+  ph.append(el('div', 'spin'), el('div', '', t.title))
+  $('panes').append(ph)
+  f.addEventListener('load', () => setTimeout(() => ph.remove(), 300), { once: true })
+  f.src = f.dataset.src
+  watchOpen(t)
+}
 function activate(id: string) {
   active = id
+  { const t = tabs.find((x) => x.id === id); if (t) reopenReleased(t) }
+  if (!onPhone()) setTimeout(() => void releaseHiddenBig(id), 1500)
   { const t = tabs.find((x) => x.id === id); if (t) t.used = Date.now() }
   for (const [fid, f] of frames) f.hidden = fid !== id
   for (const ph of Array.from(document.querySelectorAll<HTMLElement>('.pane-wait, .pane-fail'))) ph.hidden = ph.dataset.tab !== id
