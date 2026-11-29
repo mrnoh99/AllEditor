@@ -424,6 +424,17 @@ export function installPdfPencil() {
     sync()
   }
   if (document.body) start(); else addEventListener('DOMContentLoaded', start)
+  // a big PDF (over 30 MB): no page thumbnails while it is open (they can be opened again from 보기)
+  {
+    let tries = 0
+    const t = setInterval(() => {
+      const g = window as any, path = (() => { try { return String(g.__aeDocPath?.() ?? '') } catch { return '' } })()
+      if (++tries > 60) { clearInterval(t); return }
+      if (!document.querySelector('.pdf-scroll') || !path) return
+      clearInterval(t)
+      if (g.__aeBigDoc?.(path) && document.querySelector('.pdf-thumbs')) g.__aeCloseSidebar?.()
+    }, 1000)
+  }
 
   // Pencil on the page: no scrolling under the pen
   document.addEventListener('touchstart', (e) => {
