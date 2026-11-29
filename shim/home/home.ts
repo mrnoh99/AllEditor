@@ -34,7 +34,7 @@ const lang = () => sGet('language', 'ko') as string
 const t = (k: string) => tr(lang(), k)
 
 // ---- tabs ----
-interface Tab { id: string; kind: 'home' | 'settings' | 'app'; app?: string; path?: string; title: string; /** last time it was the open tab */ used?: number; /** the copy of a file picked from outside AllEditor */ importOf?: string }
+interface Tab { id: string; kind: 'home' | 'settings' | 'app'; app?: string; path?: string; title: string; /** last time it was the open tab */ used?: number; /** iPhone: shown for reading (전체보기) */ viewing?: boolean; /** the copy of a file picked from outside AllEditor */ importOf?: string }
 const TABS_KEY = 'alleditor.tabs'
 let tabs: Tab[] = []
 let active = ''
@@ -77,7 +77,59 @@ function addTab(tab: Omit<Tab, 'id'>, focus = true): Tab {
 // iPhone: an editor tab holds a whole document in memory, and iOS ends an app that takes too much of a phone's.
 // At most PHONE_TABS documents stay open; opening another closes the one used longest ago (asking first when it has
 // unsaved changes, as any close does).
-const PHONE_TABS = 3
+const PHONE_TABS = 1 // one document at a time, as 이음오피스's mobile app (a phone's memory)
+// ---- iPhone: one row instead of the tab strip, as 이음오피스's mobile app: ‹ 홈 · the document's name · 보기/편집 ·
+// the ribbon (folded by default, shim/runtime/phone.ts) · ⋯ (save, send, rename, close in a sheet from the bottom)
+function renderPhoneBar(bar: HTMLElement) {
+  const ko = lang() === 'ko'
+  const cur = tabs.find((x) => x.id === active)
+  const open = tabs.find((x) => x.kind === 'app')
+  const btn = (cls: string, text: string, label: string, run: () => void) => { const b = el('button', cls, text); b.setAttribute('aria-label', label); b.onclick = run; return b }
+  if (cur?.kind === 'app') {
+    const w = () => frames.get(cur.id)?.contentWindow as any
+    const title = el('button', 'pb-title', cur.title)
+    let held: any = null
+    title.onpointerdown = () => { held = setTimeout(() => void renameTab(cur), 600) }
+    title.onpointerup = title.onpointerleave = title.onpointercancel = () => clearTimeout(held)
+    title.oncontextmenu = (e) => e.preventDefault()
+    title.title = ko ? '길게 누르면 이름을 바꿉니다' : 'Press and hold to rename'
+    bar.append(btn('pb-back', ko ? '‹ 홈' : '‹ Home', ko ? '홈으로' : 'Home', () => activate('home')), title)
+    bar.append(btn('pb-btn pb-mode', cur.viewing ? (ko ? '편집' : 'Edit') : (ko ? '보기' : 'View'), cur.viewing ? (ko ? '편집하기' : 'Edit') : (ko ? '읽기 화면으로' : 'Read'), () => {
+      const v = !cur.viewing
+      w()?.postMessage(v ? { type: 'ae-viewer', on: true, edit: true } : { type: 'ae-viewer', on: false }, '*')
+      cur.viewing = v; renderBar()
+    }))
+    if (!cur.viewing) bar.append(btn('pb-btn', 'Aa', ko ? '리본 펼치기·접기' : 'Show or hide the ribbon', () => w()?.postMessage({ type: 'ae-ribbon', toggle: true }, '*')))
+    bar.append(btn('pb-btn', '⋯', ko ? '문서 메뉴' : 'Document menu', () => phoneDocMenu(cur)))
+    return
+  }
+  if (cur?.kind === 'settings') bar.append(btn('pb-back', ko ? '‹ 홈' : '‹ Home', ko ? '홈으로' : 'Home', () => { void closeTab(cur.id) }))
+  else bar.append(el('span', 'pb-brand', 'AllEditor'))
+  bar.append(el('span', 'pb-gap'))
+  if (open && cur?.kind === 'home') bar.append(btn('pb-doc', `${open.title} ›`, ko ? '열린 문서로' : 'Back to the open document', () => activate(open.id)))
+  if (cur?.kind !== 'settings') bar.append(btn('gear', '⚙', t('settings'), () => addTab({ kind: 'settings', title: t('settings') })))
+}
+/** the iPhone's document menu, a sheet from the bottom */
+function phoneDocMenu(x: Tab) {
+  const ko = lang() === 'ko'
+  const back = el('div', 'ae-sheet-back'), sheet = el('div', 'ae-sheet')
+  const close = () => back.remove()
+  back.onclick = (e) => { if (e.target === back) close() }
+  sheet.append(el('div', 'ae-sheet-grip'), el('div', 'ae-sheet-title', x.title))
+  const item = (text: string, run: () => void, cls = '') => { const b = el('button', 'ae-sheet-item ' + cls, text); b.onclick = () => { close(); run() }; sheet.append(b) }
+  const w = frames.get(x.id)?.contentWindow as any
+  item(ko ? '저장' : 'Save', async () => {
+    let ok = false
+    try { ok = (await w?.__aeSave?.()) === true } catch {}
+    const m = el('div', 'toast', ok ? (ko ? '저장했습니다' : 'Saved') : (ko ? '저장할 변경이 없거나 저장하지 못했습니다' : 'Nothing to save, or it could not be saved'))
+    document.body.append(m); setTimeout(() => m.remove(), 1800)
+  })
+  item(sendLabel(x), () => void sendDoc(x))
+  item(ko ? '이름 바꾸기' : 'Rename', () => void renameTab(x))
+  item(ko ? '문서 닫기' : 'Close document', () => void closeTab(x.id), 'danger')
+  item(ko ? '취소' : 'Cancel', () => {}, 'cancel')
+  back.append(sheet); document.body.append(back)
+}
 /** iPhone: a document opens for reading (the tab's 전체보기, with 편집 as its way out), so a tap into the text does not
  *  start editing (and the keyboard, and iOS's zoom into small text) before the reader asks for it. As in 이음오피스's
  *  own mobile app. New documents open for editing. */
@@ -91,6 +143,7 @@ async function viewFirst(x: Tab) {
     } catch { continue }
     await new Promise((r) => setTimeout(r, 800)) // the editor settles its first layout
     w.postMessage({ type: 'ae-viewer', on: true, edit: true }, '*')
+    x.viewing = true; renderBar()
     return
   }
 }
@@ -105,7 +158,7 @@ async function trimTabs(keep: Tab) {
     await closeTab(old.id)
     if (tabs.includes(old)) return // kept (its close was cancelled)
     const ko = lang() === 'ko'
-    const x = el('div', 'toast', ko ? `iPhone에서는 문서를 ${PHONE_TABS}개까지 엽니다. '${old.title}'을(를) 닫았습니다.` : `On an iPhone up to ${PHONE_TABS} documents stay open; '${old.title}' was closed.`)
+    const x = el('div', 'toast', ko ? `iPhone에서는 문서를 하나씩 엽니다. '${old.title}'을(를) 닫았습니다.` : `On an iPhone one document is open at a time; '${old.title}' was closed.`)
     document.body.append(x); setTimeout(() => x.remove(), 2600)
   }
 }
@@ -282,7 +335,11 @@ function startViewer(x: Tab) {
   w.postMessage({ type: 'ae-viewer', on: true }, '*')
 }
 addEventListener('message', (e) => {
-  if ((e.data as { type?: string } | null)?.type === 'ae-viewer-exit') document.body.classList.remove('ae-viewing')
+  if ((e.data as { type?: string } | null)?.type === 'ae-viewer-exit') {
+    document.body.classList.remove('ae-viewing')
+    // iPhone: the document left its reading view (its own 편집): the header shows 보기 again
+    for (const x of tabs) if (frames.get(x.id)?.contentWindow === e.source && x.viewing) { x.viewing = false; renderBar() }
+  }
 })
 function tabLabel(x: Tab) { return x.kind === 'home' ? t('home') : x.kind === 'settings' ? t('settings') : x.title }
 // Inside the Tauri app the suite is the app's home, in a full-screen iframe (office://localhost/index.html?embed=1);
@@ -291,6 +348,8 @@ const EMBED = (() => { try { return new URLSearchParams(location.search).has('em
 const toHost = (msg: object) => { try { window.parent.postMessage(msg, '*') } catch {} }
 function renderBar() {
   const bar = $('tabs'); bar.textContent = ''
+  bar.classList.toggle('phone', onPhone())
+  if (onPhone()) { renderPhoneBar(bar); return }
   for (const x of tabs) {
     const b = el('div', 'tab' + (x.id === active ? ' on' : '') + (x.app ? ' ' + x.app : ''))
     // a tap opens the tab; a long press (0.6 s) on a document tab renames it. A tap on the open tab used to rename at
@@ -303,7 +362,6 @@ function renderBar() {
     lab.onclick = () => { if (renamed) { renamed = false; return } activate(x.id) }
     if (x.kind === 'app') lab.title = lang() === 'ko' ? '길게 누르면 이름을 바꿉니다' : 'Press and hold to rename'
     b.append(lab)
-    if (x.id === active && x.kind === 'app') lab.title = lang() === 'ko' ? '눌러서 이름 바꾸기' : 'Tap to rename'
     if (x.kind !== 'home') { const c = el('button', 'tx', '✕'); c.setAttribute('aria-label', t('closeTab')); c.onclick = () => void closeTab(x.id); b.append(c) }
     bar.append(b)
   }

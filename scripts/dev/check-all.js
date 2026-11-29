@@ -133,6 +133,31 @@ const ls = (d) => { try { return fs.readdirSync(path.join(DOCS, d)).sort().join(
     await p.reload(); await p.waitForTimeout(4000)
     ok('다시 시작 후 탭 복원', (await tabs()).some((t) => t.includes('문서.docx')), (await tabs()).join('|'))
     ok('복원된 탭 내용 표시', (await waitLoaded('docs')) >= 0, takeErrs().join(' / '))
+    // iPhone: one row instead of the tab strip, reading first, the ribbon folded, one document at a time
+    {
+      const { devices } = require('playwright')
+      const pctx = await b.newContext(devices['iPhone 13']); const q = await pctx.newPage(); q.on('dialog', (d) => d.accept())
+      await q.goto('http://localhost:8766/index.html'); await q.evaluate(() => { localStorage.setItem('alleditor.guideSeen', '1'); localStorage.removeItem('alleditor.tabs') }); await q.goto('http://localhost:8766/index.html'); await q.waitForTimeout(3000)
+      const qbar = () => q.evaluate(() => [...document.querySelectorAll('#tabs > *')].map((e) => e.textContent.trim()).join('|'))
+      await q.locator('#homePane .row', { hasText: '문서.docx' }).first().locator('button.file').click(); await q.waitForTimeout(10000)
+      const qf = () => q.frames().find((x) => x.url().includes('/docs/index.html'))
+      const reading = await qf().evaluate(() => document.documentElement.classList.contains('ae-viewer'))
+      ok('iPhone: 머리줄과 읽기 화면으로 열기', /‹ 홈\|문서\.docx\|편집\|⋯/.test(await qbar()) && reading, await qbar())
+      await q.locator('#tabs .pb-mode').tap(); await q.waitForTimeout(1500)
+      const folded = await qf().evaluate(() => getComputedStyle(document.querySelector('.ribbon-collapsible')).display === 'none' && !document.documentElement.classList.contains('ae-viewer'))
+      await q.locator('#tabs button[aria-label="리본 펼치기·접기"]').tap(); await q.waitForTimeout(500)
+      const shown = await qf().evaluate(() => getComputedStyle(document.querySelector('.ribbon-collapsible')).display !== 'none')
+      ok('iPhone: 편집, 리본 접힘·Aa로 펼침', folded && shown, `folded ${folded} shown ${shown}`)
+      await q.locator('#tabs button[aria-label="문서 메뉴"]').tap(); await q.waitForTimeout(400)
+      const menu = await q.evaluate(() => [...document.querySelectorAll('.ae-sheet button')].map((x) => x.textContent).join('/'))
+      await q.locator('.ae-sheet button', { hasText: '취소' }).tap(); await q.waitForTimeout(300)
+      ok('iPhone: 문서 메뉴', /저장/.test(menu) && /문서 닫기/.test(menu), menu)
+      await q.locator('#tabs .pb-back').tap(); await q.waitForTimeout(500)
+      await q.locator('#homePane .row', { hasText: '표.xlsx' }).first().locator('button.file').click(); await q.waitForTimeout(9000)
+      const frames = await q.evaluate(() => document.querySelectorAll('iframe.pane').length)
+      ok('iPhone: 문서 하나만 열기', frames === 1 && /표\.xlsx/.test(await qbar()), `${frames} frames, ${await qbar()}`)
+      await pctx.close()
+    }
   } catch (e) { ok('점검 실행', false, String(e?.message ?? e).slice(0, 300)) }
   finally { await b.close(); mock.kill() }
   const bad = results.filter((x) => !x).length
