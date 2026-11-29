@@ -59,6 +59,9 @@ html:not([data-device='phone']) #ae-pen,html:not([data-device='phone']) #ae-hl,h
 .ae-pop-line{width:26px;flex:none;display:flex;align-items:center}.ae-pop-line i{display:block;width:100%;background:currentColor;border-radius:3px}
 .ae-pop-size{width:26px;height:24px;flex:none;display:flex;align-items:center;justify-content:center}.ae-pop-size i{display:block;border-radius:50%;border:1.5px solid currentColor}
 .ae-pick{position:fixed;z-index:1400;pointer-events:none;border:2px dashed #0a84ff;border-radius:6px;background:rgba(10,132,255,.08)}
+.rb-small[data-ae-mark].active{background:rgba(0,122,255,.14);border-radius:6px;box-shadow:inset 0 0 0 1px rgba(0,122,255,.35)}
+.ae-mark-toast{position:fixed;left:50%;bottom:48px;transform:translateX(-50%);z-index:10002;padding:8px 14px;border-radius:10px;
+  background:rgba(30,30,30,.88);color:#fff;font-size:14px;pointer-events:none}
 .ae-pick-ask{position:fixed;z-index:10001;display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:12px;
   background:var(--chrome-bg,var(--surface,#fff));color:inherit;border:1px solid rgba(128,128,128,.3);box-shadow:0 8px 28px rgba(0,0,0,.2);font-size:14px}
 .ae-pick-ask button{padding:7px 14px;border-radius:8px;border:1px solid rgba(128,128,128,.35);background:none;color:inherit;font-size:14px}
@@ -165,12 +168,21 @@ async function eraseOnce(x: number, y: number, noInk = false): Promise<boolean> 
 }
 
 // ---- the highlighter: the ink tool with a wide see-through stroke (DrawLayer.tsx reads __aeHighlighter) ----
-let hlOn = false, hlSince = 0
-function setHighlighter(on: boolean) {
-  hlOn = on; hlSince = Date.now()
-  document.body?.classList.toggle('ae-hl-on', on) // a class change: the buttons redraw (their observer)
+// The ribbon's 밑줄 / 물결 밑줄 / 취소선 work the same way with no text selected: a Pencil pen whose stroke over text
+// gives that text the markup (the editor's own, in its remembered color); a stroke that misses the text is dropped.
+type Mark = 'highlight' | 'underline' | 'squiggly' | 'strikeout'
+const MARKS: Mark[] = ['highlight', 'underline', 'squiggly', 'strikeout']
+let hlOn = false, hlSince = 0, hlKind: Mark = 'highlight'
+function setHighlighter(on: boolean, kind: Mark = 'highlight') {
+  hlOn = on; hlSince = Date.now(); hlKind = kind
+  // a class change: the buttons redraw (their observer)
+  document.body?.classList.toggle('ae-hl-on', on)
+  for (const k of MARKS) document.body?.classList.toggle(`ae-mark-${k}`, on && k === kind)
   const g = window as any
-  if (on) {
+  if (on && kind !== 'highlight') {
+    const c = (() => { try { return g.__aeLineMarkupColor?.(kind) } catch { return null } })()
+    g.__aeHighlighter = { mark: kind, color: Array.isArray(c) && c.length >= 3 ? c : [0.85, 0.15, 0.15], width: 2, opacity: 0.75 }
+  } else if (on) {
     const c = (() => { try { return g.__aeHighlightColor?.() } catch { return null } })()
     g.__aeHighlighter = { color: Array.isArray(c) && c.length >= 3 ? c : [1, 0.87, 0.35], width: 14, opacity: 0.35 }
   } else delete g.__aeHighlighter
@@ -178,16 +190,21 @@ function setHighlighter(on: boolean) {
 /** a highlighter stroke drawn over text: that text gets the editor's own highlight; false leaves it a marker line */
 ;(window as any).__aeHighlightText = (pts: number[][]): boolean => {
   if (!hlOn || pts.length < 2) return false
+  const kind = hlKind
+  // a mark pen's stroke never stays on the page: over text it becomes the markup, elsewhere it is dropped
+  const miss = () => { if (kind === 'highlight') return false; markToast(); return true }
   const pageEl = document.elementsFromPoint(pts[0][0], pts[0][1]).find((n) => (n as HTMLElement).classList?.contains('pdf-page'))
-  if (!pageEl) return false
+  if (!pageEl) return miss()
   const textOf = (sp: Element) => [...sp.childNodes].find((n) => n.nodeType === 3) as Text | undefined
   const spans = [...pageEl.querySelectorAll<HTMLElement>('.textLayer span')].filter((sp) => textOf(sp)?.data.trim())
-  if (!spans.length) return false
-  const inside = (sp: HTMLElement, [x, y]: number[]) => { const r = sp.getBoundingClientRect(), pad = r.height * 0.35; return x >= r.left - 2 && x <= r.right + 2 && y >= r.top - pad && y <= r.bottom + pad }
+  if (!spans.length) return miss()
+  // an underline is drawn under the words: the band below a line counts as the line
+  const below = kind === 'underline' || kind === 'squiggly' ? 0.9 : 0.35
+  const inside = (sp: HTMLElement, [x, y]: number[]) => { const r = sp.getBoundingClientRect(), pad = r.height * 0.35; return x >= r.left - 2 && x <= r.right + 2 && y >= r.top - pad && y <= r.bottom + r.height * below }
   const hit = spans.filter((sp) => pts.some((p) => inside(sp, p)))
   // mostly over text (a stroke on a scan, or past the end of a line, stays a marker line)
   const over = pts.filter((p) => hit.some((sp) => inside(sp, p))).length
-  if (!hit.length || over < pts.length * 0.6) return false
+  if (!hit.length || over < pts.length * 0.6) return miss()
   const first = hit[0], last = hit[hit.length - 1]
   // the character under an x on a span's line (start: the first one reaching x; end: just past the last one before x)
   const charAt = (sp: HTMLElement, x: number, end: boolean) => {
@@ -205,17 +222,27 @@ function setHighlighter(on: boolean) {
   const range = document.createRange()
   range.setStart(textOf(first)!, charAt(first, Math.min(...xs(first)), false))
   range.setEnd(textOf(last)!, charAt(last, Math.max(...xs(last)), true))
-  if (range.collapsed) return false
-  const sel = getSelection(); if (!sel) return false
+  if (range.collapsed) return miss()
+  const sel = getSelection(); if (!sel) return miss()
   sel.removeAllRanges(); sel.addRange(range)
   let done: unknown = null
   try {
-    done = (window as any).__aeApplyHighlight?.()
-    // over text already highlighted the editor takes the highlight off: drawing over it keeps it
-    if (done === 'removed') done = (window as any).__aeApplyHighlight?.()
+    const g = window as any
+    const apply = () => (g.__aeApplyMarkup ? g.__aeApplyMarkup(kind) : kind === 'highlight' ? g.__aeApplyHighlight?.() : null)
+    done = apply()
+    // over text already marked the editor takes the mark off: drawing over it keeps it
+    if (done === 'removed') done = apply()
   } catch { done = null }
   sel.removeAllRanges()
-  return !!done
+  return !!done || kind !== 'highlight'
+}
+let toastAt = 0
+function markToast() {
+  if (Date.now() - toastAt < 2500) return
+  toastAt = Date.now()
+  const t = document.createElement('div'); t.className = 'ae-mark-toast'
+  t.textContent = KO() ? '글자 위에 그어 주세요 (밑줄은 글자 바로 아래)' : 'Draw over the text (an underline just below it)'
+  document.body.append(t); setTimeout(() => t.remove(), 2200)
 }
 
 let eraserOn = false
@@ -342,10 +369,19 @@ export function installPdfPencil() {
     b.id = 'ae-pen'; b.type = 'button'; b.innerHTML = PEN_SVG; b.hidden = true
     // the pen: from the highlighter it switches to the pen (the tool stays armed)
     const penClick = () => { if (eraserOn) setEraser(false); if (hlOn) { setHighlighter(false); if (!inkArmed()) setInk(true) } else setInk(!inkArmed()) }
-    const hlClick = () => {
-      if (hlOn && inkArmed()) { setHighlighter(false); setInk(false); return }
+    const markClick = (kind: Mark) => {
+      if (hlOn && hlKind === kind && inkArmed()) { setHighlighter(false); setInk(false); return }
       if (eraserOn) setEraser(false)
-      setHighlighter(true); setInk(true)
+      setHighlighter(true, kind); setInk(true)
+    }
+    const hlClick = () => markClick('highlight')
+    // the ribbon's 밑줄 / 물결 밑줄 / 취소선 (App.tsx edit): with text selected they mark it (the editor's own); with none
+    // each is a Pencil pen
+    ;(window as any).__aeMarkPenClick = (kind: Mark): boolean => {
+      const sel = getSelection()
+      if (sel && !sel.isCollapsed && sel.toString().trim()) return false
+      markClick(kind)
+      return true
     }
     b.onclick = penClick
     document.body.appendChild(b)
@@ -454,7 +490,11 @@ export function installPdfPencil() {
         const c = (() => { try { return g.__aeDrawColor?.() } catch { return null } })()
         if (bar && Array.isArray(c) && bar.style.background !== css(c)) bar.style.background = css(c)
         eraWrap.querySelector('.ae-rb-eraser')!.classList.toggle('active', eraserOn)
-        wrap.querySelector('.rb-highlight-main')?.classList.toggle('active', armed && hlOn)
+        wrap.querySelector('.rb-highlight-main')?.classList.toggle('active', armed && hlOn && hlKind === 'highlight')
+      }
+      for (const m of document.querySelectorAll<HTMLElement>('[data-ae-mark]')) {
+        const on = inkArmed() && hlOn && hlKind === m.dataset.aeMark
+        if (m.classList.contains('active') !== on) m.classList.toggle('active', on)
       }
     }
     const er = document.createElement('button')
@@ -470,7 +510,7 @@ export function installPdfPencil() {
       if (!on && hlOn && Date.now() - hlSince > 1500) setHighlighter(false)
       b.classList.toggle('on', on && !hlOn)
       hb.hidden = !hasDoc
-      hb.classList.toggle('on', on && hlOn)
+      hb.classList.toggle('on', on && hlOn && hlKind === 'highlight')
       hb.setAttribute('aria-label', hlOn && on ? (KO() ? "형광펜 끄기" : "Highlighter off") : (KO() ? "형광펜 (글자 위에 그으면 형광 표시)" : "Highlighter (draw over text)"))
       hb.setAttribute('aria-pressed', String(on && hlOn))
       const ko = KO()
@@ -566,7 +606,7 @@ export function installPdfPencil() {
 
   // Apple Pencil double tap (home.ts passes it on): the eraser, and back to the tool used before it (pen or
   // highlighter), as Notes does
-  let beforeEraser: 'pen' | 'hl' = 'pen'
+  let beforeEraser: 'pen' | Mark = 'pen'
   let lastTap = 0
   addEventListener('message', (e) => {
     if ((e.data as { type?: string } | null)?.type !== 'ae-pencil-tap' || !document.querySelector('.pdf-scroll')) return
@@ -577,10 +617,10 @@ export function installPdfPencil() {
     const now = Date.now(); if (now - lastTap < 300) return; lastTap = now
     if (eraserOn) {
       setEraser(false)
-      if (beforeEraser === 'hl') setHighlighter(true)
+      if (beforeEraser !== 'pen') setHighlighter(true, beforeEraser)
       setInk(true)
     } else {
-      beforeEraser = hlOn && inkArmed() ? 'hl' : 'pen'
+      beforeEraser = hlOn && inkArmed() ? hlKind : 'pen'
       setEraser(true)
     }
   })
