@@ -8,10 +8,18 @@ export interface DiagEntry { t: number; page: string; kind: string; msg: string 
 export function readDiag(): DiagEntry[] { try { return JSON.parse(localStorage.getItem(KEY) || '[]') } catch { return [] } }
 export function clearDiag() { try { localStorage.removeItem(KEY) } catch {} }
 
-let installed = false
+let installed = false, pageName = ''
+/** a measurement kept with the errors (how long a big PDF's save or stroke took), for 진단 정보 */
+export function note(msg: string) {
+  try {
+    const all = readDiag(); all.push({ t: Date.now(), page: pageName, kind: 'perf', msg: String(msg).slice(0, 600) })
+    localStorage.setItem(KEY, JSON.stringify(all.slice(-MAX)))
+  } catch {}
+}
 export function installDiag(page: string) {
   if (installed) return
   installed = true
+  pageName = page
   let last = ''
   const keep = (kind: string, msg: string) => {
     msg = String(msg || '').slice(0, 600)

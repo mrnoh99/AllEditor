@@ -13,6 +13,7 @@ import {
   PDFArray, PDFContext, PDFDict, PDFName, PDFNumber, PDFObjectParser, PDFRawStream, PDFRef, decodePDFRawStream, degrees,
 } from 'pdf-lib'
 import fs, { remoteAppendTarget } from './fs'
+import { note } from './diag'
 
 type Handle = { read(buf: Uint8Array, offset: number, length: number, position: number): Promise<{ bytesRead: number }>; close(): Promise<void> }
 type Entry = { type: 1; offset: number; gen: number } | { type: 2; stream: number; index: number }
@@ -374,7 +375,8 @@ export function appendable(q: any): boolean {
 
 ;(globalThis as any).__aePdfAppend = async (path: string, request: any, apply: AppendApply): Promise<boolean> => {
   const target = remoteAppendTarget(path)
-  if (!target || !appendable(request)) return false
+  if (!target) { if ((globalThis as any).__aeBigDoc?.(path)) note('저장: 큰 파일이 메모리에 올라가 있어 전체 저장'); return false }
+  if (!appendable(request)) { note('저장: 주석 외 변경이 있어 전체 저장'); return false }
   const t0 = Date.now()
   const h: Handle = await (fs as any).promises.open(path, 'r')
   let bytes: Uint8Array | null
@@ -383,10 +385,34 @@ export function appendable(q: any): boolean {
     bytes = await buildAppend(h, target.size, pages, (request.annotDeletes ?? []).map((d: any) => ({ pageIndex: d.pageIndex, objNum: d.objNum })), apply)
   } catch (e) {
     console.warn('[pdf append] full save instead:', e)
+    note(`저장: 덧붙이기 불가 (${String((e as Error)?.message ?? e).slice(0, 120)}) → 전체 저장`)
     return false
   } finally { await h.close().catch(() => {}) }
-  if (!bytes) { console.warn('[pdf append] full save instead'); return false }
+  if (!bytes) { console.warn('[pdf append] full save instead'); note('저장: 덧붙이기 불가 → 전체 저장'); return false }
   await target.commit(bytes)
+  lastAppend = { path, oldSize: target.size, tail: bytes }
   console.info(`[pdf append] ${bytes.length} bytes added in ${Date.now() - t0} ms`)
+  note(`저장: 덧붙이기 ${bytes.length} B, ${Date.now() - t0} ms`)
   return true
+}
+
+/**
+ * The editor reopens the document after every save (App.tsx loadDoc). After an appended save the new file is the old
+ * one plus the update: the bytes come from the document still open (pdf.js keeps them) and the update just written,
+ * instead of 200 MB read from the device again. null: read the file as usual.
+ */
+let lastAppend: { path: string; oldSize: number; tail: Uint8Array } | null = null
+;(globalThis as any).__aeReloadBytes = async (path: string, previous: any): Promise<Uint8Array | null> => {
+  const a = lastAppend
+  lastAppend = null
+  if (!a || a.path !== path || typeof previous?.getData !== 'function') return null
+  const t0 = Date.now()
+  try {
+    const old: Uint8Array = await previous.getData()
+    if (old.length !== a.oldSize) return null
+    const out = new Uint8Array(a.oldSize + a.tail.length)
+    out.set(old, 0); out.set(a.tail, a.oldSize)
+    note(`저장 후 다시 열기: 읽지 않고 이어 붙임 ${Date.now() - t0} ms`)
+    return out
+  } catch { return null }
 }
