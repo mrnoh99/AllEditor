@@ -32,6 +32,20 @@ html[data-device='phone'] .ribbon-file { display: none; }
 html[data-device='phone'] .slide-list { width: 76px !important; padding: 6px !important; }
 html[data-device='phone'] .thumb-resizer { display: none !important; }
 html[data-device='phone'] .pdf-thumbs { width: 84px !important; }
+/* PowerPoint's slide list and the PDF's page list are folded: the page gets the screen's width; ⋯ › 슬라이드 목록 /
+   쪽 목록 opens them (a slide or page is picked there, or by swiping the page) */
+html[data-device='phone']:not(.ae-thumbs-open) .slide-list:not(.master-list),
+html[data-device='phone']:not(.ae-thumbs-open) .thumb-resizer,
+html[data-device='phone']:not(.ae-thumbs-open) .pdf-thumbs:has(> .pdf-thumbs-header),
+html[data-device='phone']:not(.ae-thumbs-open) .pdf-thumbs:has(> .pdf-thumbs-header) + .pdf-side-resizer { display: none !important; }
+/* with the slide list folded, ‹ › at the foot of the page turn the slides (the reading view turns them by swiping) */
+#ae-slide-pager { display: none; }
+html[data-device='phone'].ae-app-slides:not(.ae-thumbs-open):not(.ae-viewer) #ae-slide-pager {
+  display: flex; position: fixed; left: 50%; bottom: calc(40px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%);
+  z-index: 1500; gap: 2px; padding: 3px; border-radius: 22px; background: rgba(30, 30, 32, .72); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+}
+#ae-slide-pager button { width: 44px; height: 36px; border: 0; border-radius: 18px; background: none; color: #fff; font-size: 22px; line-height: 1; }
+#ae-slide-pager button:active { background: rgba(255, 255, 255, .18); }
 /* bigger touch targets in the ribbon / tab strip */
 html[data-device='phone'] .ribbon-tab, html[data-device='phone'] .ribbon-tabs button { min-height: 40px; padding-left: 12px; padding-right: 12px; }
 html[data-device='phone'] .ribbon-body { -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain; }
@@ -64,6 +78,23 @@ function syncStudio(open: boolean) {
   }
 }
 
+/** PowerPoint: ↑ / ↓ turn the slides when nothing is selected and the page has the focus (keyboard-actions.ts) */
+function slidePager() {
+  const bar = document.createElement('div'); bar.id = 'ae-slide-pager'
+  const turn = (key: 'PageUp' | 'PageDown') => {
+    ;(document.activeElement as HTMLElement | null)?.blur?.()
+    for (const k of ['Escape', key]) dispatchEvent(new KeyboardEvent('keydown', { key: k, code: k, bubbles: true, cancelable: true }))
+  }
+  for (const [txt, key, ko, en] of [['‹', 'PageUp', '이전 슬라이드', 'Previous slide'], ['›', 'PageDown', '다음 슬라이드', 'Next slide']] as const) {
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = txt
+    b.setAttribute('aria-label', /^en/i.test(navigator.language) ? en : ko)
+    b.addEventListener('pointerdown', (e) => e.preventDefault()) // keeps the focus off the button
+    b.onclick = () => turn(key)
+    bar.append(b)
+  }
+  return bar
+}
+
 export function applyPhoneLayer() {
   if (!isPhone()) return
   document.documentElement.dataset.device = 'phone'
@@ -71,6 +102,11 @@ export function applyPhoneLayer() {
   let open = false
   addEventListener('message', (e) => {
     const d = e.data as { type?: string; toggle?: boolean; open?: boolean } | null
+    if (d?.type === 'ae-thumbs') {
+      document.documentElement.classList.toggle('ae-thumbs-open')
+      for (const ms of [60, 300]) setTimeout(() => dispatchEvent(new Event('resize')), ms)
+      return
+    }
     if (d?.type !== 'ae-ribbon') return
     open = d.toggle ? !open : !!d.open
     document.documentElement.classList.toggle('ae-ribbon-open', open)
@@ -81,6 +117,8 @@ export function applyPhoneLayer() {
   const add = () => {
     const s = document.createElement('style'); s.id = 'ae-phone'; s.textContent = CSS
     document.head.appendChild(s)
+    const pager = () => document.body.append(slidePager())
+    if (document.body) pager(); else addEventListener('DOMContentLoaded', pager)
   }
   if (document.head) add(); else addEventListener('DOMContentLoaded', add)
 }

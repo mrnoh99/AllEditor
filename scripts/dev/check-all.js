@@ -73,6 +73,11 @@ const ls = (d) => { try { return fs.readdirSync(path.join(DOCS, d)).sort().join(
       await st.click('#scroll-content canvas', { position: { x: 300, y: 160 } }); await p.keyboard.type('점검'); await p.waitForTimeout(600)
       await p.mouse.click(447, 99); await p.waitForTimeout(6000)
       ok('한글 편집 후 저장', fs.statSync(file).mtimeMs > before, takeErrs().join(' / '))
+      // 참조 (Word's References) holds 이음오피스's 차례 · 색인 · 참고문헌 with 각주 · 미주 · 캡션
+      await st.locator('#menu-bar .ae-tab', { hasText: '참조' }).click(); await p.waitForTimeout(600)
+      const refs = await st.evaluate(() => [...document.querySelectorAll('#ae-ribbon [data-cmd], #ae-ribbon .ae-sub-btn')].map((x) => x.dataset.cmd || x.textContent.trim()).join(','))
+      ok('한글 리본: 참조 탭 (차례·색인·참고문헌·각주)', /ext:ieum-toc-create/.test(refs) && /ext:ieum-index-create/.test(refs) && /참고문헌/.test(refs) && /insert:footnote/.test(refs), refs.slice(0, 160))
+      await st.locator('#menu-bar .ae-tab', { hasText: '홈' }).click(); await p.waitForTimeout(300)
       ok('저장 전 백업은 Backup 폴더에', /한글문서\.hwpx\.\d{8}-\d{6}\.bak/.test(ls('Backup/HWPX')) && !ls('HWPX').includes('.bak'), `Backup/HWPX=${ls('Backup/HWPX')} HWPX=${ls('HWPX')}`)
       await closeLast(); takeErrs()
     }
@@ -156,6 +161,17 @@ const ls = (d) => { try { return fs.readdirSync(path.join(DOCS, d)).sort().join(
       await q.locator('#homePane .row', { hasText: '표.xlsx' }).first().locator('button.file').click(); await q.waitForTimeout(9000)
       const frames = await q.evaluate(() => document.querySelectorAll('iframe.pane').length)
       ok('iPhone: 문서 하나만 열기', frames === 1 && /표\.xlsx/.test(await qbar()), `${frames} frames, ${await qbar()}`)
+      // PowerPoint: the slide list folded, ‹ › turn the slides, ⋯ › 슬라이드 목록 보기 opens it
+      await q.locator('#tabs .pb-back').tap(); await q.waitForTimeout(500)
+      await q.locator('#homePane .row', { hasText: '발표.pptx' }).first().locator('button.file').click(); await q.waitForTimeout(9000)
+      await q.locator('#tabs .pb-mode').tap(); await q.waitForTimeout(1500)
+      const sf = q.frames().find((x) => x.url().includes('/slides/index.html'))
+      const shownIn = (sel) => sf.evaluate((s) => { const e = document.querySelector(s); return !!e && getComputedStyle(e).display !== 'none' && e.getBoundingClientRect().width > 0 }, sel)
+      const listOff = !(await shownIn('.slide-list')), pager = await shownIn('#ae-slide-pager')
+      await q.locator('#tabs button[aria-label="문서 메뉴"]').tap(); await q.waitForTimeout(400)
+      await q.locator('.ae-sheet button', { hasText: '슬라이드 목록 보기' }).tap(); await q.waitForTimeout(600)
+      const listOn = await shownIn('.slide-list')
+      ok('iPhone: 슬라이드 목록 접힘·넘김 버튼·메뉴로 펼침', listOff && pager && listOn, `folded ${listOff} pager ${pager} shown ${listOn}`)
       await pctx.close()
     }
   } catch (e) { ok('점검 실행', false, String(e?.message ?? e).slice(0, 300)) }
