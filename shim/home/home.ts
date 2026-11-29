@@ -12,6 +12,7 @@ import { installPencilUi } from '../runtime/pencil-ui'
 import { pruneBackups, renderCleanup, renderDiagnostics, renderVersions } from './maint'
 import { showGuide, renderAbout } from './about'
 import { walkAll, searchInside, type Row } from './files'
+import { notebookPdf, type Paper } from '../runtime/notebook-paper'
 
 const APP_BY_EXT: Record<string, string> = {
   docx: 'docs', dotx: 'docs', doc: 'docs', dot: 'docs', odt: 'docs', ott: 'docs', hwp: 'hwp', hwpx: 'hwp',
@@ -311,6 +312,9 @@ function askSave(name: string, note: string, unsaved = false): Promise<'save' | 
 .ae-ask-row{display:flex;gap:8px;align-items:center}.ae-ask-row .gap{flex:1}
 .ae-ask-row button{border:1px solid rgba(128,128,128,.35);background:transparent;color:inherit;border-radius:9px;padding:8px 14px;font:inherit}
 .ae-ask-row button.primary{background:#2b6cd4;border-color:#2b6cd4;color:#fff}.ae-ask-row button.danger{color:#d33}
+.ae-nb-row{display:flex;gap:8px;flex-wrap:wrap;margin:4px 0 12px}
+.ae-nb-opt{flex:1;min-width:72px;border:1px solid rgba(128,128,128,.35);background:transparent;color:inherit;border-radius:9px;padding:10px 8px;font:inherit}
+.ae-nb-opt.on{border-color:#2b6cd4;background:rgba(43,108,212,.12);color:#2b6cd4;font-weight:600}
 @media (prefers-color-scheme:dark){.ae-ask{background:#2c2c2e;color:#f2f2f7}}`
   document.head.append(st)
 }
@@ -681,6 +685,45 @@ async function openPath(path: string, imported = false) {
 }
 function newBlank(app: string) { addTab({ kind: 'app', app, title: APP_LABEL[app][lang() === 'ko' ? 0 : 1] + ' ' + (tabs.filter((x) => x.app === app).length + 1) }) }
 const uniq = (name: string) => typedPath(name) // new files go into the folder of their kind
+/** 새 필기 노트: the paper (무지, 줄, 모눈, 점) and the direction, then a one-page PDF opens with the pen out */
+function newNotebook() {
+  const ko = lang() === 'ko'
+  const PAPER_NAMES: Array<[Paper, string, string]> = [['lined', '줄 노트', 'Lined'], ['grid', '모눈', 'Grid'], ['dots', '점', 'Dots'], ['plain', '무지', 'Plain']]
+  let paper: Paper = (() => { try { return (localStorage.getItem('alleditor.notebookPaper') as Paper) || 'lined' } catch { return 'lined' } })()
+  let landscape = (() => { try { return localStorage.getItem('alleditor.notebookLandscape') === '1' } catch { return false } })()
+  const back = el('div', 'ae-ask-back'), box = el('div', 'ae-ask')
+  const choices = el('div', 'ae-nb-row'), dirs = el('div', 'ae-nb-row')
+  const pick = (row: HTMLElement, items: Array<[string, string]>, cur: () => string, set: (v: string) => void) => {
+    row.replaceChildren(...items.map(([v, label]) => {
+      const x = el('button', 'ae-nb-opt' + (cur() === v ? ' on' : ''), label)
+      x.onclick = () => { set(v); pick(row, items, cur, set) }
+      return x
+    }))
+  }
+  pick(choices, PAPER_NAMES.map(([v, k, e]) => [v, ko ? k : e]), () => paper, (v) => { paper = v as Paper })
+  pick(dirs, [['p', ko ? 'A4 세로' : 'A4 portrait'], ['l', ko ? 'A4 가로' : 'A4 landscape']], () => (landscape ? 'l' : 'p'), (v) => { landscape = v === 'l' })
+  const row = el('div', 'ae-ask-row')
+  const cancel = el('button', '', ko ? '취소' : 'Cancel'), make = el('button', 'primary', ko ? '만들기' : 'Create')
+  cancel.onclick = () => back.remove()
+  make.onclick = async () => {
+    back.remove()
+    try { localStorage.setItem('alleditor.notebookPaper', paper); localStorage.setItem('alleditor.notebookLandscape', landscape ? '1' : '0') } catch {}
+    const d = new Date(), two = (n: number) => String(n).padStart(2, '0')
+    const name = `${ko ? '필기 노트' : 'Notebook'} ${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}.${two(d.getMinutes())}.pdf`
+    const p = uniq(name)
+    fs.mkdirSync(p.slice(0, p.lastIndexOf('/')), { recursive: true })
+    fs.writeFileSync(p, notebookPdf(paper, landscape))
+    await flush()
+    try { localStorage.setItem('alleditor.penOnOpen', p) } catch {}
+    void openPath(p)
+  }
+  for (const x of [cancel, make]) x.style.cssText = 'flex:none;width:auto;white-space:nowrap'
+  row.append(cancel, el('span', 'gap'), make)
+  const hint = el('div', 'ae-ask-body', ko ? '종이 무늬는 페이지에 그려져 지우개로 지워지지 않습니다. 리본의 ‘페이지 추가’로 같은 종이를 이어 붙입니다.' : 'The paper is part of the page (the eraser leaves it). The ribbon\'s Add page adds more of the same paper.')
+  box.append(el('div', 'ae-ask-title', ko ? '새 필기 노트' : 'New notebook'), choices, dirs, hint, row)
+  back.append(box); back.onclick = (e) => { if (e.target === back) back.remove() }
+  document.body.append(back)
+}
 async function importFile(f: File) {
   const name = f.name.replace(/[\\/:*?"<>|]/g, '_')
   if (!appFor(name)) { alert(`${t('unsupported')}: ${name}`); return }
@@ -969,6 +1012,12 @@ function renderHome() {
     const b = el('button', 'newcard'); b.dataset.app = app
     b.append(badge(BADGE[app], 'badge big'), el('span', 'nc-title', title), el('span', 'nc-sub', sub))
     b.onclick = () => newBlank(app); grid.append(b)
+  }
+  {
+    // 새 필기 노트: a PDF to write in with the Pencil (paper and direction asked first)
+    const b = el('button', 'newcard'); b.dataset.app = 'pdf'
+    b.append(badge(BADGE.pdf, 'badge big'), el('span', 'nc-title', ko ? '새 필기 노트' : 'New notebook'), el('span', 'nc-sub', ko ? 'PDF · 펜슬 필기' : 'PDF · Pencil'))
+    b.onclick = () => newNotebook(); grid.append(b)
   }
   wrap.append(grid)
 

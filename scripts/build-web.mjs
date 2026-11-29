@@ -77,6 +77,8 @@ const SOURCE_EDITS = {
      "              key={d.id}\n              data-ae-id={d.id}\n              className={`pdf-draw-shape${d.id === selectedId ? ' pdf-draw-selected' : ''}`}\n"],
   ],
   'apps/pdf/src/main/save-pdf.ts': [
+    ["    doc.addPage([blank.width, blank.height])\n",
+     "    // [AllEditor] a notebook's new page gets its paper (shim/runtime/pdf-append.ts)\n    ;(globalThis as any).__aeNotebookPage?.(doc, doc.addPage([blank.width, blank.height]))\n"],
     ["export async function savePdfToPath(",
      "/** [AllEditor] a big PDF's save that only adds or removes annotations, appended to the file as an incremental update\n *  (shim/runtime/pdf-append.ts); false when it needs the full save below */\nexport async function aeAppendSave(path: string, request: SavePdfRequest): Promise<boolean> {\n  const append = (globalThis as any).__aePdfAppend\n  if (typeof append !== 'function') return false\n  return append(path, request, (pdfDoc: any, pageOf: (i: number) => any) => {\n    const author = request.annotationAuthor || DEFAULT_ANNOT_AUTHOR\n    for (const m of request.markups) {\n      const page = pageOf(m.pageIndex)\n      if (page && validMarkup(m)) addMarkup(pdfDoc, page, m, author)\n    }\n    const noteRefs = new Map<string, PDFRef>()\n    for (const d of request.drawings ?? []) {\n      const page = pageOf(d.pageIndex)\n      if (page) addDrawing(pdfDoc, page, d, noteRefs, undefined, author)\n    }\n  })\n}\n\nexport async function savePdfToPath("],
     ["  const ap = pdfDoc.context.stream(ops.join('\\n'), {\n    Type: 'XObject',\n    Subtype: 'Form',\n    BBox: rect,\n",
@@ -224,6 +226,8 @@ const SOURCE_EDITS = {
   ],
   // the same "폭 맞춤" button in PDF (its own chooseFit('width')) and PowerPoint (fit the slide, zoomToFit)
   'apps/pdf/src/renderer/App.tsx': [
+    ["  const openSplitDlg = (initialCuts?: number[]) => {\n",
+     "  // [AllEditor] the ribbon's \ud398\uc774\uc9c0 \ucd94\uac00 (shim/runtime/pdf-pencil.ts): a page after the last one\n  ;(window as any).__aeAddPage = () => {\n    const vis = visListOf(orderRef.current)\n    return insertBlankPage(vis[vis.length - 1] ?? null)\n  }\n\n  const openSplitDlg = (initialCuts?: number[]) => {\n"],
     ["      const bytes = await readFileBytes(window.pdfApi, path)\n",
      "      // [AllEditor] after an appended save of a big PDF: the open document's bytes plus the update (pdf-append.ts)\n      const bytes =\n        ((await (globalThis as any).__aeReloadBytes?.(path, previous)) as Uint8Array | null) ??\n        (await readFileBytes(window.pdfApi, path))\n"],
     ["  applyEditOpsRef.current = applyEditOps\n",
