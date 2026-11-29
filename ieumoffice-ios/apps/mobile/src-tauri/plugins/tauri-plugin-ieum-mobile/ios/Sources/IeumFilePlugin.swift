@@ -16,7 +16,12 @@ struct ShareFileArgs: Decodable {
     let suggestedName: String
     let mime: String
     let bytesBase64: String
+    /// [AllEditor] the "open in" list (apps that open the file) instead of the whole share sheet
+    let openIn: Bool?
 }
+
+/// [AllEditor] the open-in controller must outlive the call that shows it
+private var aeOpenInController: UIDocumentInteractionController?
 
 /**
  * iOS UIDocumentPicker, security-scoped bookmark, NSFileCoordinator, and UIActivityViewController bridge.
@@ -133,6 +138,18 @@ public final class IeumFilePlugin: Plugin {
             guard let presenter = self.manager.viewController else {
                 invoke.reject("INTERNAL_ERROR: missing presenter")
                 return
+            }
+            // [AllEditor] "Keynote / Pages / Numbers로 보내기": only the apps that open this file, so Keynote is one of a
+            // few (iOS orders them; it keeps the one used last near the front). The share sheet when there is none.
+            if args.openIn == true {
+                let doc = UIDocumentInteractionController(url: fileUrl)
+                aeOpenInController = doc
+                let rect = CGRect(x: presenter.view.bounds.midX, y: presenter.view.bounds.midY, width: 1, height: 1)
+                if doc.presentOpenInMenu(from: rect, in: presenter.view, animated: true) {
+                    invoke.resolve(["ok": true])
+                    return
+                }
+                aeOpenInController = nil
             }
             let controller = UIActivityViewController(activityItems: [fileUrl], applicationActivities: nil)
             if let popover = controller.popoverPresentationController {
