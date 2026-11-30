@@ -127,11 +127,11 @@ export function installNativeHost() {
   const id = path
   const ref = deviceRef(path)
   const title = path.split('/').pop() ?? ''
-  let opened = false, last = ''
+  let opened = false, last = '', ribbonSent = false
+  const visibleFrame = () => { try { const fe = window.frameElement as HTMLElement | null; return !(fe && (fe.hidden || fe.offsetParent === null)) } catch { return true } }
   void openNativePdf(ref.rel, title, ref.dir, id).then((ok) => {
     if (!ok) { g.__aeNativeHosted = false; document.documentElement.classList.remove('ae-native-host'); note('필기 화면을 열지 못해 편집기로 엽니다'); return }
     opened = true
-    try { handler()?.postMessage({ action: 'ribbon', id, on: true }) } catch {}
   })
   const place = () => {
     const h = handler()
@@ -140,13 +140,26 @@ export function installNativeHost() {
       const dock = document.querySelector<HTMLElement>('.ai-dock')
       let visible = !document.hidden && !document.querySelector(DIALOGS) // a web dialog needs the screen's place
       try { const fe = window.frameElement as HTMLElement | null; if (fe && (fe.hidden || fe.offsetParent === null)) visible = false } catch {}
+      // the ribbon is only there once the editor has the document (a big file takes a while): until then the screen
+      // keeps its own tools, and they go away when the ribbon shows
+      const rbEl = document.querySelector<HTMLElement>('.ribbon')?.getBoundingClientRect()
+      const ribbonOn = !!rbEl && rbEl.height > 20 && visibleFrame()
+      if (ribbonOn !== ribbonSent) { ribbonSent = ribbonOn; try { h.postMessage({ action: 'ribbon', id, on: ribbonOn }) } catch {} }
       const m = main?.getBoundingClientRect() ?? { left: 0, top: 0, right: innerWidth, bottom: innerHeight }
       const left = dock ? Math.max(m.left, dock.getBoundingClientRect().right) : m.left
       const [fx, fy] = frameOffset()
       const rect = [Math.round(fx + left), Math.round(fy + m.top), Math.round(m.right - left), Math.round(m.bottom - m.top)]
       const msg = { action: 'place', id, rect, visible }
       const sig = JSON.stringify(msg)
-      if (sig !== last) { last = sig; try { h.postMessage(msg) } catch {} }
+      if (sig !== last) {
+        last = sig; try { h.postMessage(msg) } catch {}
+        // 진단: where the screen goes and what the page around it looks like (a misplaced screen shows up here)
+        try {
+          const rb = document.querySelector<HTMLElement>('.ribbon')?.getBoundingClientRect()
+          const dk = dock?.getBoundingClientRect()
+          note(`필기 화면 위치: rect=${rect.join(',')} 보임=${visible} 창=${innerWidth}x${innerHeight} 프레임=${fx},${fy} main=${Math.round(m.left)},${Math.round(m.top)},${Math.round(m.right)},${Math.round(m.bottom)} 리본=${rb ? [rb.left, rb.top, rb.width, rb.height].map(Math.round).join(',') : '없음'} dock=${dk ? [dk.left, dk.width].map(Math.round).join(',') : '없음'} 번들=ribbon-v1`)
+        } catch {}
+      }
     }
     // the quick-access 저장 / 취소 / 다시 실행 are disabled while the (hidden) web document is unchanged: the screen decides
     document.querySelectorAll<HTMLButtonElement>('.ribbon-tabs > .qa-btn:nth-child(-n+3)').forEach((b) => { if (b.disabled) b.disabled = false })
