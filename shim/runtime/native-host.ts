@@ -54,6 +54,13 @@ export function mapRibbon(target: Element): RibbonCmd | null {
     if (is('fitWidth')) return { cmd: 'fit', mode: 'width' }
     if (is('fitPage')) return { cmd: 'fit', mode: 'page' }
     if (is('search')) return { cmd: 'find' }
+    // the screen's own panels (AllEditorPdfPanels.swift): 목차, 서명, 미리보기, 양식 칸 이동
+    if (is('outline')) return { cmd: 'outline' }
+    if (is('sign') || is('signTitle')) return { cmd: 'sign' }
+    if (is('thumbs')) return { cmd: 'thumbs' }
+    if (is('formNextField')) return { cmd: 'formNext' }
+    if (is('formPreviousField')) return { cmd: 'formPrev' }
+    if (is('formComplete')) return { cmd: 'save' }
   }
   // the quick-access row: 저장, 실행 취소, 다시 실행 (the editor's own order)
   const qa = q('.ribbon-tabs > .qa-btn')
