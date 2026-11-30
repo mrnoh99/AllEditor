@@ -72,7 +72,7 @@ export function mapRibbon(target: Element): RibbonCmd | null {
 }
 
 /** the screen's state, as the ribbon shows it (message action:'state' from Swift) */
-export interface RibbonState { tool?: string; writing?: boolean; color?: number[]; width?: number; page?: number; pages?: number; canUndo?: boolean; canRedo?: boolean; dirty?: boolean }
+export interface RibbonState { pencilOnly?: boolean; horizontal?: boolean; tool?: string; writing?: boolean; color?: number[]; width?: number; page?: number; pages?: number; canUndo?: boolean; canRedo?: boolean; dirty?: boolean }
 function paintRibbon(s: RibbonState) {
   const on = (sel: string, v: boolean) => document.querySelectorAll(sel).forEach((e) => e.classList.toggle('active', v))
   const w = s.writing !== false
@@ -80,6 +80,9 @@ function paintRibbon(s: RibbonState) {
   on('.rb-highlight-main', w && s.tool === 'marker'); on('.ae-rb-stop', !w)
   on('[data-ae-cmd="text"]', w && s.tool === 'text')
   on('[data-ae-mark]', false)
+  on('[data-ae-cmd="select"]', w && s.tool === 'select')
+  on('[data-ae-cmd="pencilOnly"]', s.pencilOnly !== false)
+  on('[data-ae-cmd="direction"]', s.horizontal === true)
   const pen = s.tool === 'pen' || s.tool === 'marker'
   document.querySelectorAll<HTMLElement>('.ae-q-width').forEach((e) => e.classList.toggle('active', pen && Math.abs(Number(e.dataset.w) - Number(s.width)) < 0.01))
   const col = (s.color ?? []).map((v) => Math.round(v * 255))
@@ -117,6 +120,51 @@ function frameOffset(): [number, number] {
 }
 
 g.__aeMapRibbon = mapRibbon // (tests, console)
+
+// ---- the screen's own menus on the ribbon: what the writing screen has and the editor's ribbon has not ----
+const SVG = (d: string) => `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`
+const NATIVE_BUTTONS: Record<string, Array<[string, string, string, string]>> = {
+  annotate: [['select', '글자 선택', 'Select text', SVG('<path d="M9 4h6M12 4v16M9 20h6"/><path d="M4 8v8M20 8v8" stroke-dasharray="2 2"/>')]],
+  page: [
+    ['organize', '페이지 순서', 'Page order', SVG('<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>')],
+    ['dupPage', '페이지 복사', 'Copy page', SVG('<rect x="8" y="8" width="12" height="13" rx="1.5"/><path d="M16 8V4.5A1.5 1.5 0 0 0 14.5 3h-9A1.5 1.5 0 0 0 4 4.5v11A1.5 1.5 0 0 0 5.5 17H8"/>')],
+    ['goto', '페이지로 이동', 'Go to page', SVG('<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 12h8M13 9l3 3-3 3"/>')],
+  ],
+  view: [
+    ['direction', '가로 넘기기', 'Horizontal', SVG('<path d="M4 12h16M8 8l-4 4 4 4M16 8l4 4-4 4"/>')],
+    ['pencilOnly', '펜슬로만 쓰기', 'Pencil only', SVG('<path d="M4 20l1-4L16 5l3 3L8 19z"/><path d="M13 8l3 3"/>')],
+  ],
+  fillForm: [['forms', '양식 칸 목록', 'Form fields', SVG('<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9h8M8 13h5M8 17h3"/>')]],
+}
+function activeRibbonTab(): string {
+  const a = document.querySelector<HTMLElement>('.ribbon-tabs .ribbon-tab.active')
+  if (!a) return ''
+  const txt = (a.textContent ?? '').trim()
+  const T = (k: string) => { try { return String(g.__aeT?.(k) ?? '').trim() } catch { return '' } }
+  for (const [id, key] of [['annotate', 'ribbonTabAnnotate'], ['page', 'ribbonTabPage'], ['view', 'ribbonTabView'], ['home', 'ribbonTabHome'], ['edit', 'ribbonTabEdit']] as const) if (txt === T(key)) return id
+  return a.classList.contains('ribbon-tab-context') && /채우|fill/i.test(txt) ? 'fillForm' : ''
+}
+/** one group at the end of the ribbon body, with the buttons of the tab on show (the editor re-renders its own groups only) */
+function placeNativeGroup() {
+  const body = document.querySelector<HTMLElement>('.ribbon-body')
+  if (!body) return
+  const tab = activeRibbonTab()
+  const list = NATIVE_BUTTONS[tab] ?? []
+  let grp = body.querySelector<HTMLElement>(':scope > .ae-rb-native')
+  if (grp && (grp.dataset.tab !== tab || !list.length)) { grp.remove(); grp = null }
+  if (!list.length || grp) { if (grp && grp !== body.lastElementChild) body.append(grp); return }
+  const ko = /^ko/i.test(document.documentElement.lang || navigator.language || 'ko')
+  grp = document.createElement('div'); grp.className = 'ribbon-group ae-rb-native'; grp.dataset.tab = tab
+  const items = document.createElement('div'); items.className = 'ribbon-group-items'
+  for (const [cmd, k, e, svg] of list) {
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'rb-big'; b.dataset.aeCmd = cmd; b.title = ko ? k : e
+    b.innerHTML = `<span class="rb-big-icon">${svg}</span><span>${ko ? k : e}</span>`
+    items.append(b)
+  }
+  grp.append(items); body.append(grp)
+  try { g.__aeNativePaint?.() } catch {}
+}
+
 // ---- web commands (HANDOFF-PDF §9.4): the screen's ink goes into the file before the editor runs a command ----
 const DIALOGS = '.pdf-modal-mask, [role="dialog"], [aria-modal="true"]'
 let nativeDirty = false // the screen has unsaved work (state message)
@@ -151,7 +199,14 @@ export function installNativeHost() {
       // keeps its own tools, and they go away when the ribbon shows
       const rbEl = document.querySelector<HTMLElement>('.ribbon')?.getBoundingClientRect()
       const ribbonOn = !!rbEl && rbEl.height > 20 && visibleFrame()
-      if (ribbonOn !== ribbonSent) { ribbonSent = ribbonOn; try { h.postMessage({ action: 'ribbon', id, on: ribbonOn }) } catch {} }
+      if (ribbonOn !== ribbonSent) {
+        ribbonSent = ribbonOn; try { h.postMessage({ action: 'ribbon', id, on: ribbonOn }) } catch {}
+        // 진단: why the ribbon came or went (the editor reading a document shows a placeholder, no ribbon)
+        try {
+          const ph = document.querySelector('.pdf-placeholder')?.textContent?.trim() ?? ''
+          note(`리본 ${ribbonOn ? '나타남' : '사라짐'}: 편집기=${ph ? '자리표시(' + ph.slice(0, 20) + ')' : '화면 있음'} 대화상자=${!!document.querySelector(DIALOGS)} 저장대기=${webStale ? '웹이 낡음' : '-'}/${nativeDirty ? '필기 안 저장' : '-'} 웹저장예약=${webSaveTimer ? '예' : '-'}`)
+        } catch {}
+      }
       const m = main?.getBoundingClientRect() ?? { left: 0, top: 0, right: innerWidth, bottom: innerHeight }
       const left = dock ? Math.max(m.left, dock.getBoundingClientRect().right) : m.left
       const [fx, fy] = frameOffset()
@@ -169,6 +224,7 @@ export function installNativeHost() {
       }
     }
     // the quick-access 저장 / 취소 / 다시 실행 are disabled while the (hidden) web document is unchanged: the screen decides
+    try { placeNativeGroup() } catch {}
     document.querySelectorAll<HTMLButtonElement>('.ribbon-tabs > .qa-btn:nth-child(-n+3)').forEach((b) => { if (b.disabled) b.disabled = false })
     // the page / view buttons are disabled by the hidden web editor's own state (no page shown): the screen decides
     document.querySelectorAll<HTMLButtonElement>('.ribbon-body button[disabled]').forEach((b) => { if (mapRibbon(b)) b.disabled = false })
@@ -185,6 +241,8 @@ export function installNativeHost() {
     // what the command changed goes into the file (autosave: nothing to write when nothing changed)
     webSaveTimer = setTimeout(() => { void Promise.resolve(g.__aeSaveDoc?.(true)).catch(() => {}) }, 2500)
   }
+  // the home bar's 보내기 (home.ts sendDoc) calls __aeFlush: the screen's unsaved work is in the file first
+  { const prev = g.__aeFlush; g.__aeFlush = async () => { try { await flushNative() } catch {} ; try { await prev?.() } catch {} } }
   const runWebCommand = async (btn: HTMLButtonElement) => {
     const ok = await flushNative()
     if (!ok) { note('필기 화면을 저장하지 못해 명령을 실행하지 않았습니다'); return }

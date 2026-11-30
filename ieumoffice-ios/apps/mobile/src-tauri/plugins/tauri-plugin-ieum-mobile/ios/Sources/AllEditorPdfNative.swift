@@ -172,6 +172,11 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
     /// buttons of the top row the ribbon repeats (home ‹, search, ✨ AI, writing off): hidden while hosted
     private var ribbonRedundant: [UIView] = []
     private(set) var ribbonHosted = false
+    private var topUnderBars: [NSLayoutConstraint] = []
+    private var topFromEdge: [NSLayoutConstraint] = []
+    /// with the ribbon above, the bars are gone: the page number and the save state float over the page
+    private let chip = UILabel()
+    private var chipTimer: Timer?
     private let optionRow = UIStackView()
     private let status = UILabel()
     private let titleButton = UIButton(configuration: .plain())
@@ -214,12 +219,12 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
         view.addSubview(thumbs)
         view.addSubview(pdfView)
         thumbsWidth = thumbs.widthAnchor.constraint(equalToConstant: 0)
-        NSLayoutConstraint.activate([
-            thumbs.topAnchor.constraint(equalTo: top.bottomAnchor),
+        topUnderBars = [thumbs.topAnchor.constraint(equalTo: top.bottomAnchor), pdfView.topAnchor.constraint(equalTo: top.bottomAnchor)]
+        topFromEdge = [thumbs.topAnchor.constraint(equalTo: view.topAnchor), pdfView.topAnchor.constraint(equalTo: view.topAnchor)]
+        NSLayoutConstraint.activate(topUnderBars + [
             thumbs.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             thumbs.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             thumbsWidth!,
-            pdfView.topAnchor.constraint(equalTo: top.bottomAnchor),
             pdfView.leadingAnchor.constraint(equalTo: thumbs.trailingAnchor),
             pdfView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             pdfView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
@@ -233,6 +238,16 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
         pdfView.document = doc
         pdfView.autoScales = true
         pdfView.maxScaleFactor = 8
+        chip.translatesAutoresizingMaskIntoConstraints = false
+        chip.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
+        chip.textColor = .white
+        chip.backgroundColor = UIColor(white: 0, alpha: 0.55)
+        chip.layer.cornerRadius = 11
+        chip.layer.masksToBounds = true
+        chip.isHidden = true
+        chip.isUserInteractionEnabled = false
+        view.addSubview(chip)
+        NSLayoutConstraint.activate([chip.centerXAnchor.constraint(equalTo: pdfView.centerXAnchor), chip.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -12), chip.heightAnchor.constraint(equalToConstant: 24)])
         thumbs.pdfView = pdfView
         thumbs.layoutMode = .vertical
         thumbs.thumbnailSize = CGSize(width: 90, height: 120)
@@ -436,12 +451,24 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
     /// the ribbon is shown above this screen: its tools replace the second bar here, its AI buttons the ✨
     func setRibbonHosted(_ on: Bool) {
         ribbonHosted = on
-        toolsHeight?.constant = on ? 0 : 54
-        toolsBar.isHidden = on
-        for v in ribbonRedundant { v.isHidden = on }
+        // every menu of this screen is on the ribbon then (shim/runtime/native-host.ts puts the missing ones there)
+        top.isHidden = on
+        NSLayoutConstraint.deactivate(on ? topUnderBars : topFromEdge)
+        NSLayoutConstraint.activate(on ? topFromEdge : topUnderBars)
+        chip.isHidden = !on
+        chipTimer?.invalidate()
+        chipTimer = on ? Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in self?.refreshChip() } : nil
+        refreshChip()
         if on { startWatching() } else { stopWatching() }
         view.layoutIfNeeded()
         reportState()
+    }
+
+    /// the floating page number and save state (the bars that showed them are hidden under the ribbon)
+    private func refreshChip() {
+        guard ribbonHosted else { return }
+        let i = (pdfView.currentPage.map { doc.index(for: $0) } ?? 0) + 1
+        chip.text = "  \(i) / \(doc.pageCount)" + ((status.text ?? "").isEmpty ? "" : "  ·  \(status.text ?? "")") + "  "
     }
 
     private func toolName() -> String {
@@ -457,6 +484,7 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
 
     /// what the ribbon shows as pressed: the tool, its color and width, the page, undo/redo, unsaved
     func reportState() {
+        refreshChip()
         guard embedded, ribbonHosted else { return }
         let col = tool == .marker ? markerColor : penColor
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
@@ -467,7 +495,8 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
         let width: Double = tool == .marker ? (markerWidth <= 8 ? 1 : markerWidth <= 14 ? 2 : 4) : Double(penWidth)
         AEPdfNative.post(["type": "ae-native-pdf", "action": "state", "id": hostId, "tool": toolName(), "writing": writing,
                           "color": [Double(r), Double(g), Double(b)], "width": width,
-                          "page": page, "pages": doc.pageCount, "canUndo": um?.canUndo ?? false, "canRedo": um?.canRedo ?? false, "dirty": dirty])
+                          "page": page, "pages": doc.pageCount, "canUndo": um?.canUndo ?? false, "canRedo": um?.canRedo ?? false, "dirty": dirty,
+                          "pencilOnly": pencilOnly, "horizontal": pdfView.displayDirection == .horizontal])
     }
 
     /// a ribbon button pressed in the tab: {cmd:'tool'|'text'|'stop'|'color'|'width'|'mark'|'save'|'undo'|'redo', …}
@@ -523,6 +552,11 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
         case "addPage": addPageTapped()
         case "importPdf": importPdf()
         case "find": searchTapped()
+        case "select": choose(.select)
+        case "dupPage": if let p = pdfView.currentPage { duplicatePage(p) }
+        case "goto": askGoTo()
+        case "direction": setDirection(pdfView.displayDirection == .vertical ? .horizontal : .vertical)
+        case "pencilOnly": pencilOnly.toggle(); applyTool()
         case "outline": showOutline()
         case "forms": showForms()
         case "formNext": focusField(1)
@@ -956,6 +990,7 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
 
     func removeHosted() {
         stopWatching()
+        chipTimer?.invalidate(); chipTimer = nil
         if AEPdfNative.hosts[hostId] === self { AEPdfNative.hosts[hostId] = nil }
         willMove(toParent: nil)
         view.removeFromSuperview()
@@ -1284,6 +1319,7 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
     private func fullSave(_ done: @escaping (Bool) -> Void) {
         saving = true
         status.text = "저장 중…"
+        refreshChip()
         view.isUserInteractionEnabled = false
         // a moment for the label to show: the write holds the screen (PDFKit is not to be written while it draws)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [self] in

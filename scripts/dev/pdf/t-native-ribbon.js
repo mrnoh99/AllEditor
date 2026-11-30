@@ -74,6 +74,23 @@ const { chromium } = require('playwright'); const { spawn } = require('child_pro
     await byKey('페이지', 'insertBlankPage', 'addPage')
     await byKey('페이지', 'insertPdf', 'importPdf')
     await byKey('주석', 'sign', 'sign')
+    // the screen's own menus put on the ribbon (native-host.ts NATIVE_BUTTONS)
+    const byCmd = async (tab, cmd) => {
+      // (clicking the tab on show would fold the ribbon)
+      const cur = await f.evaluate(() => (document.querySelector('.ribbon-tabs .ribbon-tab.active')?.textContent ?? '').trim())
+      if (cur !== tab) { await f.locator('button.ribbon-tab', { hasText: new RegExp('^' + tab + '$') }).first().click().catch(() => {}); await p.waitForTimeout(900) }
+      const before = (await cmds()).length
+      const n = await f.locator(`.ribbon-body [data-ae-cmd="${cmd}"]`).count()
+      if (n) await f.locator(`.ribbon-body [data-ae-cmd="${cmd}"]`).first().evaluate((e) => e.click())
+      await p.waitForTimeout(250)
+      const c = (await cmds()).slice(before)[0]
+      ok(n > 0 && c && c.cmd === cmd, `[${tab}] injected ${cmd} → ${cmd} ${n ? '' : '(button missing)'} ${c ? JSON.stringify(c) : ''}`)
+    }
+    await byCmd('주석', 'select')
+    await byCmd('페이지', 'organize'); await byCmd('페이지', 'dupPage'); await byCmd('페이지', 'goto')
+    await byCmd('보기', 'direction'); await byCmd('보기', 'pencilOnly')
+    await f.locator('button.ribbon-tab', { hasText: /^홈$/ }).first().click().catch(() => {}); await p.waitForTimeout(700)
+    ok((await f.locator('.ribbon-body .ae-rb-native').count()) === 0, 'no injected group on the 홈 tab')
     await byKey('보기', 'thumbs', 'thumbs')
     await byKey('보기', 'outline', 'outline')
     await byKey('보기', 'zoomIn', 'zoom', { by: 1 })
