@@ -113,7 +113,20 @@ text layer, lasso, menus, AI.
 - 2026-11-30: merged to main 8a3a6f8 (stages 2–3; stage 1 was fec425a). CI all green: ieum-ios (full app build, so the
   Swift compiles), xcode-open, Web app check. PDF test scripts and a fixture generator saved in `scripts/dev/pdf/`.
 
+- 2026-11-30, first device log (build 423, iPad): stage 1 **works** (`기기 페이지: 기기가 그림` after one 'no native
+  scroll view' miss at open). Seen: page "draws" (now only text layer + annotations check) ~390 ms each; stroke commits
+  ~390 ms before the first save and ~30 ms after it; pen input lag up to ~330 ms and stalls up to ~380 ms on some
+  strokes; first save 1.5 s (append write 1.4 s). Suspect a fixed ~390 ms per read of the big file through the app
+  (the earlier 7.5 s xref read ≈ 20 × 380 ms). Added `큰 파일 조각 읽기 N회: 평균/최대 ms` to 진단 정보 to confirm.
+  native-pages.ts now reads only pages near the viewport (IntersectionObserver) and does nothing while the Pencil is down.
+- 2026-11-30: user reports fixed (mock-verified): the eraser now picks saved 밑줄/물결 밑줄/취소선 (`__aeFindSavedAt`
+  kinds) and `__aeEraseHighlightAt` removes all four text marks; 확대 쓰기 pad shows strokes already in the document
+  (the draw layer svg as a picture) and, for natively drawn big PDFs, asks the iPad for the box's part (crop).
+  Tests: `scripts/dev/pdf/t-erase-marks.js`, `t-zoom-strokes.js`.
 ## 6. Next steps (in order)
+0. **Read the next device log's `큰 파일 조각 읽기` line.** If reads average ≈ 390 ms, the cost is per request in the
+   office:// path (WKURLSchemeHandler → Rust → file): batch neighbouring range requests into one, raise the range chunk
+   (64 KB → 512 KB), or cache the file's first/last MB and the xref area in memory after open.
 1. **Device check by the user** (main ≥ 8a3a6f8): open a big PDF, page through, pinch zoom, write, save; send
    설정 › 진단 정보 (+ screenshots if something looks wrong). Look for `기기 페이지: 기기가 그림` and page/save timings.
 2. If `웹이 그림 (no native scroll view for the pages)`: WebKit gave the iframe's `.pdf-scroll` no UIScrollView. Plan B:

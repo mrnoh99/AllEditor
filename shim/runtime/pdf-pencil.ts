@@ -874,9 +874,17 @@ export function installPdfPencil() {
       }
       const rc = api.readFileChunk
       let run = 0
+      // every read of a big file's piece, timed: how long the app takes per read (summed up every 20 reads)
+      let reads = { n: 0, sum: 0, max: 0, bytes: 0 }
       if (typeof rc === 'function') api.readFileChunk = async (path: string, from: number, to: number) => {
         if (from === 0) run = performance.now()
+        const t0 = performance.now()
         const r = await rc.call(api, path, from, to)
+        if (bigDoc()) {
+          const ms = performance.now() - t0
+          reads.n++; reads.sum += ms; reads.max = Math.max(reads.max, ms); reads.bytes += Math.max(0, to - from)
+          if (reads.n >= 20) { note(`큰 파일 조각 읽기 ${reads.n}회: 평균 ${Math.round(reads.sum / reads.n)} ms · 최대 ${Math.round(reads.max)} ms · 평균 ${Math.round(reads.bytes / reads.n / 1024)} KB`); reads = { n: 0, sum: 0, max: 0, bytes: 0 } }
+        }
         if (run && bigDoc() && to >= (r?.fileSize ?? Infinity)) { note(`파일 다시 읽기 ${Math.round((r.fileSize ?? 0) / 1048576)} MB: ${Math.round(performance.now() - run)} ms`); run = 0 }
         return r
       }
@@ -1408,6 +1416,36 @@ export function installPdfPencil() {
       if (c && c.width) return { el: c, w: c.width, h: c.height }
       return null
     }
+    // what the page shows besides its picture: the strokes already in the document (the editor's drawing layer, an
+    // svg) — the pad showed only the page picture and the stroke being written. Turned into a picture once per change.
+    let layerPic: { key: string; img: HTMLImageElement } | null = null
+    const layerPicture = (pe: HTMLElement | null): HTMLImageElement | null => {
+      const svg = pe?.querySelector<SVGSVGElement>('svg.pdf-draw-layer')
+      if (!svg || !svg.querySelector('g')) return null
+      const xml = new XMLSerializer().serializeToString(svg)
+      if (layerPic?.key === xml) return layerPic.img.complete && layerPic.img.naturalWidth ? layerPic.img : null
+      const img = new Image()
+      layerPic = { key: xml, img }
+      img.onload = () => drawPad()
+      img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(xml)
+      return null
+    }
+    // a big PDF drawn by the iPad (native-pages.ts): the web has no picture of the page; the part under the box is asked
+    // of the iPad at the pad's own resolution
+    let cropPic: { url: string; img: HTMLImageElement } | null = null
+    const cropPicture = (origIdx: number, fx: number, fy: number, fw: number, fh: number, outW: number): HTMLImageElement | null => {
+      const u0 = devicePageUrl(docPath(), origIdx, Math.min(3000, Math.round(outW)))
+      if (!u0) return null
+      const url = `${u0}&crop=${fx.toFixed(4)},${fy.toFixed(4)},${fw.toFixed(4)},${fh.toFixed(4)}`
+      if (cropPic?.url === url) return cropPic.img.complete && cropPic.img.naturalWidth ? cropPic.img : null
+      const img = new Image()
+      const prev = cropPic
+      cropPic = { url, img }
+      img.onload = () => drawPad()
+      img.src = url
+      // until it comes, the last one (the box moved a little) is better than nothing
+      return prev?.img.complete && prev.img.naturalWidth ? prev.img : null
+    }
     /** the pad: the page under the box, magnified, and the strokes written into it that are still waiting */
     const drawPad = () => {
       if (!pad || !bg || !ink || !at) return
@@ -1418,10 +1456,20 @@ export function installPdfPencil() {
       const ctx = bg.getContext('2d')!; ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
       ctx.fillStyle = '#d9d9de'; ctx.fillRect(0, 0, pw, ph)
       ctx.fillStyle = '#fff'; ctx.fillRect(ox, oy, r.width * s, r.height * s)
-      const pic = pagePicture(pageEl(at.origIdx))
+      const pe = pageEl(at.origIdx)
+      const pic = pagePicture(pe)
       if (pic) {
         const kx = pic.w / r.page.width, ky = pic.h / r.page.height
         try { ctx.drawImage(pic.el, (r.left - r.page.left) * kx, (r.top - r.page.top) * ky, r.width * kx, r.height * ky, ox, oy, r.width * s, r.height * s) } catch {}
+      } else if (bigDoc()) {
+        const crop = cropPicture(at.origIdx, at.fx, at.fy, at.fw, at.fh, r.width * s * (window.devicePixelRatio || 1))
+        if (crop) try { ctx.drawImage(crop, ox, oy, r.width * s, r.height * s) } catch {}
+      }
+      const layer = layerPicture(pe)
+      if (layer) {
+        // the svg is the page's size in screen pixels
+        const kx = layer.naturalWidth / r.page.width, ky = layer.naturalHeight / r.page.height
+        try { ctx.drawImage(layer, (r.left - r.page.left) * kx, (r.top - r.page.top) * ky, r.width * kx, r.height * ky, ox, oy, r.width * s, r.height * s) } catch {}
       }
       const ic = ink.getContext('2d')!; ic.setTransform(dpr, 0, 0, dpr, 0, 0); ic.clearRect(0, 0, pw, ph)
       ic.save(); ic.beginPath(); ic.rect(ox, oy, r.width * s, r.height * s); ic.clip()
@@ -1594,6 +1642,8 @@ export function installPdfPencil() {
     g.__aeZoomClose = () => { if (panel) close() }
     addEventListener('scroll', () => { if (panel) requestAnimationFrame(place) }, true)
     addEventListener('resize', () => { if (panel) { fitPanel(); requestAnimationFrame(place) } })
+    // strokes put into the document while the pad is open (after the pen rests) show in it too
+    setInterval(() => { if (panel && !cur) drawPad() }, 1000)
   }
 
   // ---- 올가미 ----
