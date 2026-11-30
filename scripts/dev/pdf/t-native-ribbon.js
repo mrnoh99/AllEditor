@@ -55,9 +55,36 @@ const { chromium } = require('playwright'); const { spawn } = require('child_pro
     await expect('.ribbon-tabs > .qa-btn >> nth=0', 'save')
     await expect('.ribbon-tabs > .qa-btn >> nth=1', 'undo')
     await expect('.ribbon-tabs > .qa-btn >> nth=2', 'redo')
+    // stage 2: page and view tabs, told by the editor's own labels (__aeT)
+    const byKey = async (tab, key, cmd, extra) => {
+      await f.locator('button.ribbon-tab', { hasText: new RegExp('^' + tab + '$') }).first().click().catch(() => {}); await p.waitForTimeout(700)
+      const label = await f.evaluate((k) => window.__aeT?.(k), key)
+      const before = (await cmds()).length
+      const sel = (k) => f.locator('.ribbon-body button', { hasText: label }).or(f.locator(`.ribbon-body button[data-tip^="${label}"]`))
+      const n = await sel().count()
+      if (n) await sel().first().evaluate((e) => e.click())
+      await p.waitForTimeout(250)
+      const c = (await cmds()).slice(before)[0]
+      ok(n > 0 && c && c.cmd === cmd && (!extra || Object.entries(extra).every(([k, v]) => JSON.stringify(c[k]) === JSON.stringify(v))), `[${tab}] ${key} "${label}" → ${cmd}${extra ? ' ' + JSON.stringify(extra) : ''} ${n ? '' : '(button missing)'} ${c ? JSON.stringify(c) : ''}`)
+    }
+    ok(!!(await f.evaluate(() => typeof window.__aeT === 'function')), '__aeT exposed by the editor')
+    await byKey('페이지', 'rotateLeft', 'rotate', { deg: -90 })
+    await byKey('페이지', 'rotateRight', 'rotate', { deg: 90 })
+    await byKey('페이지', 'deletePage', 'deletePage')
+    await byKey('페이지', 'insertBlankPage', 'addPage')
+    await byKey('페이지', 'insertPdf', 'importPdf')
+    await byKey('보기', 'zoomIn', 'zoom', { by: 1 })
+    await byKey('보기', 'zoomOut', 'zoom', { by: -1 })
+    await byKey('보기', 'fitWidth', 'fit', { mode: 'width' })
+    await byKey('보기', 'fitPage', 'fit', { mode: 'page' })
+    await byKey('보기', 'search', 'find')
+    // the page buttons were disabled by the hidden editor's state: enabled by the host
+    await f.locator('button.ribbon-tab', { hasText: /^페이지$/ }).first().click().catch(() => {}); await p.waitForTimeout(700)
+    ok(await f.evaluate(() => { const l = window.__aeT('deletePage'); const b = [...document.querySelectorAll('.ribbon-body button')].find((x) => (x.textContent || '').trim() === l); return !!b && !b.disabled }), 'page buttons are enabled while hosted')
     // the web editor did not run any of them: no web pen layer armed
     ok(!(await f.evaluate(() => document.documentElement.classList.contains('ae-ink-armed') || !!document.querySelector('.ae-pen-layer.on'))), 'the hidden web pen was not armed')
-    // state from Swift paints the ribbon
+    // state from Swift paints the ribbon (the pen buttons are on the 홈 tab)
+    await f.locator('button.ribbon-tab', { hasText: /^홈$/ }).first().click().catch(() => {}); await p.waitForTimeout(800)
     await f.evaluate(() => window.postMessage({ type: 'ae-native-pdf', action: 'state', id: window.__aeDocPath(), tool: 'eraser', writing: true, color: [0.16, 0.42, 1], width: 4, page: 2, pages: 5, canUndo: true, canRedo: false, dirty: true }, '*')); await p.waitForTimeout(300)
     ok(await f.evaluate(() => document.querySelector('.ae-rb-eraser')?.classList.contains('active') === true && !document.querySelector('.ae-rb-pen')?.classList.contains('active')), 'state: eraser shown as active, pen not')
     const rgb0 = await f.evaluate(() => String(document.querySelector('.ae-q-color')?.dataset.rgb ?? '0,0,0').split(',').map(Number))

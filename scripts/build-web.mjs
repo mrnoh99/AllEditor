@@ -302,6 +302,10 @@ const SOURCE_EDITS = {
   ],
   // the same "폭 맞춤" button in PDF (its own chooseFit('width')) and PowerPoint (fit the slide, zoomToFit)
   'apps/pdf/src/renderer/App.tsx': [
+    // [AllEditor] the editor's own labels, so the ribbon's page / view buttons can be told apart in any language
+    // (shim/runtime/native-host.ts mapRibbon, HANDOFF-PDF §9 stage 2)
+    ["  const { lang, t } = useI18n()\n",
+     "  const { lang, t } = useI18n()\n  ;(window as any).__aeT = t\n"],
     // [AllEditor] the ribbon's 텍스트 넣기 is told to the writing screen (shim/runtime/native-host.ts mapRibbon, HANDOFF-PDF §9)
     ["      data-tip={t('insertTextHint')}\n      onClick={() => {\n        if (pendingTextInsert) {\n",
      "      data-tip={t('insertTextHint')}\n      data-ae-cmd=\"text\"\n      onClick={() => {\n        if (pendingTextInsert) {\n"],

@@ -159,7 +159,8 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
     /// the second bar (tools, colors, widths) and the ✨ button: hidden while the 이음오피스 ribbon above drives the screen
     private let toolsBar = UIView()
     private var toolsHeight: NSLayoutConstraint?
-    private var aiButton: UIButton?
+    /// buttons of the top row the ribbon repeats (home ‹, search, ✨ AI, writing off): hidden while hosted
+    private var ribbonRedundant: [UIView] = []
     private(set) var ribbonHosted = false
     private let optionRow = UIStackView()
     private let status = UILabel()
@@ -288,9 +289,10 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
             icon("square.and.arrow.up", "공유", #selector(shareTapped)),
             icon("sparkles", "AI", #selector(aiTapped)),
         ])
-        aiButton = left.arrangedSubviews.last as? UIButton
+        ribbonRedundant = [left.arrangedSubviews[0], left.arrangedSubviews[2], left.arrangedSubviews[4]]
         let write = icon("pencil.slash", "쓰기 끄기", #selector(writeTapped))
         writeButton = write
+        ribbonRedundant.append(write)
         let more = icon("ellipsis", "더 보기", #selector(noop))
         more.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] done in done(self?.moreMenu() ?? []) }])
         more.showsMenuAsPrimaryAction = true
@@ -426,7 +428,7 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
         ribbonHosted = on
         toolsHeight?.constant = on ? 0 : 54
         toolsBar.isHidden = on
-        aiButton?.isHidden = on
+        for v in ribbonRedundant { v.isHidden = on }
         view.layoutIfNeeded()
         reportState()
     }
@@ -499,6 +501,30 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
             case "strikeout": if hasSelection { markSelection(.strikeOut, red) } else { choose(.select) }
             default: if hasSelection { markSelection(.highlight, UIColor(red: 1, green: 0.85, blue: 0.2, alpha: 0.5)) } else { choose(.marker) }
             }
+        case "rotate":
+            if let p = pdfView.currentPage { rotate(p, (m["deg"] as? NSNumber)?.intValue ?? 90) }
+        case "rotateAll":
+            let deg = (m["deg"] as? NSNumber)?.intValue ?? 90
+            for n in 0..<doc.pageCount { if let p = doc.page(at: n) { rotate(p, deg) } }
+        case "deletePage":
+            if let p = pdfView.currentPage { deletePage(p) }
+        case "addPage": addPageTapped()
+        case "importPdf": importPdf()
+        case "find": searchTapped()
+        case "zoom":
+            pdfView.autoScales = false
+            if ((m["by"] as? NSNumber)?.intValue ?? 1) > 0 { pdfView.zoomIn(nil) } else { pdfView.zoomOut(nil) }
+        case "fit":
+            if (m["mode"] as? String) == "page", let p = pdfView.currentPage {
+                var b = box(p)
+                if p.rotation % 180 != 0 { b = CGRect(x: 0, y: 0, width: b.height, height: b.width) }
+                let avail = pdfView.bounds.insetBy(dx: 16, dy: 16)
+                if b.width > 0, b.height > 0 {
+                    pdfView.autoScales = false
+                    pdfView.scaleFactor = max(pdfView.minScaleFactor, min(pdfView.maxScaleFactor, min(avail.width / b.width, avail.height / b.height)))
+                    pdfView.go(to: p)
+                }
+            } else { pdfView.autoScales = true }
         case "save": save { _ in }
         case "undo": undoTapped()
         case "redo": redoTapped()

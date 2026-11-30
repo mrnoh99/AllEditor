@@ -402,8 +402,17 @@ a MutationObserver on `[role=dialog], .modal, .popover` in the frame).
   - Test: `scripts/dev/pdf/t-native-ribbon.js` (24 checks, all pass); `t-native-host.js` updated (ribbon visible);
     `check-all.js` 36/37 here — the one miss ("라이선스 전문 보기", 404) is the rhwp license text that only exists after
     `npm run studio -w @genoffice/hwp` built the studio in `.upstream-ieum` (environment, not this change).
-- **Not done:** stage 2 (page / view tabs), stage 3 (web commands: flush → replay → reload), the ribbon ▾ menus (pen color list,
-  eraser size) are web-only and hidden while hosted.
+- **Stage 2 (written, mock-verified; Swift unverified):** the page and view tabs. build-web.mjs pair exposes the editor's `t` as
+  `__aeT`; `mapRibbon` tells a `.ribbon-body button` by label (`data-tip` / text equals `__aeT(key)`): rotateLeft/Right → `rotate`
+  {deg}, rotateAllPages → `rotateAll`, deletePage, insertBlankPage → `addPage`, insertPdf → `importPdf`, zoomIn/Out → `zoom` {by},
+  fitWidth/fitPage → `fit` {mode}, search → `find`. The editor disables these while its own (hidden) pages show nothing, so the
+  rAF loop re-enables every mapped `.ribbon-body button[disabled]`. Swift `ribbon()` runs them with the ⋯ menu's own functions
+  (`rotate`, `deletePage` with its confirm, `addPageTapped`, `importPdf`, `searchTapped`, `pdfView.zoomIn/Out`, fit page by
+  `scaleFactor`, fit width = `autoScales`). Hosted top row: ‹ home, 🔍, ✨ AI and the writing-off button are hidden
+  (`ribbonRedundant`); ▦ pages, ⇪ share, ↶ ↷, 🔖, ➕ and ⋯ stay (the ribbon has no equivalent).
+  Test: `t-native-ribbon.js` (page/view checks added, all pass).
+- **Not done:** stage 3 (web commands: flush → replay → reload), the ribbon ▾ menus (pen color list, eraser size) are web-only and
+  hidden while hosted, 책갈피/스크롤 방향/두 페이지 stay in the ⋯ menu.
 
 ### 9.5 Stages and checks
 1. Ribbon visible + bars slimmed + stage-1 commands + state echo. Test: extend `scripts/dev/pdf/t-native-host.js`

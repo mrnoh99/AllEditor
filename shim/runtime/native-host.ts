@@ -37,6 +37,24 @@ export function mapRibbon(target: Element): RibbonCmd | null {
   if (q('.rb-highlight-main')) return { cmd: 'mark', kind: 'highlight' }
   const mk = q('[data-ae-mark]'); if (mk) return { cmd: 'mark', kind: mk.dataset.aeMark }
   if (q('[data-ae-cmd]')) return { cmd: String(q('[data-ae-cmd]')!.dataset.aeCmd) }
+  // page and view buttons, told by the editor's own label (build-web.mjs exposes its `t` as __aeT)
+  const b = target.closest<HTMLElement>('.ribbon-body button')
+  if (b) {
+    const T = (k: string) => { try { return String(g.__aeT?.(k) ?? '').trim() } catch { return '' } }
+    const tip = (b.dataset.tip ?? '').trim(), txt = (b.textContent ?? '').trim()
+    const is = (key: string) => { const x = T(key); return !!x && (txt === x || tip === x || tip.startsWith(x + ' (')) }
+    if (is('rotateLeft')) return { cmd: 'rotate', deg: -90 }
+    if (is('rotateRight')) return { cmd: 'rotate', deg: 90 }
+    if (is('rotateAllPages')) return { cmd: 'rotateAll', deg: 90 }
+    if (is('deletePage')) return { cmd: 'deletePage' }
+    if (is('insertBlankPage')) return { cmd: 'addPage' }
+    if (is('insertPdf')) return { cmd: 'importPdf' }
+    if (is('zoomIn')) return { cmd: 'zoom', by: 1 }
+    if (is('zoomOut')) return { cmd: 'zoom', by: -1 }
+    if (is('fitWidth')) return { cmd: 'fit', mode: 'width' }
+    if (is('fitPage')) return { cmd: 'fit', mode: 'page' }
+    if (is('search')) return { cmd: 'find' }
+  }
   // the quick-access row: 저장, 실행 취소, 다시 실행 (the editor's own order)
   const qa = q('.ribbon-tabs > .qa-btn')
   if (qa) {
@@ -124,6 +142,8 @@ export function installNativeHost() {
     }
     // the quick-access 저장 / 취소 / 다시 실행 are disabled while the (hidden) web document is unchanged: the screen decides
     document.querySelectorAll<HTMLButtonElement>('.ribbon-tabs > .qa-btn:nth-child(-n+3)').forEach((b) => { if (b.disabled) b.disabled = false })
+    // the page / view buttons are disabled by the hidden web editor's own state (no page shown): the screen decides
+    document.querySelectorAll<HTMLButtonElement>('.ribbon-body button[disabled]').forEach((b) => { if (mapRibbon(b)) b.disabled = false })
     requestAnimationFrame(place)
   }
   requestAnimationFrame(place)
