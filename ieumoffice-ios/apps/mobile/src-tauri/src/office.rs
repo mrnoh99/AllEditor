@@ -515,6 +515,24 @@ fn handle<R: Runtime>(app: &AppHandle<R>, req: Request<Vec<u8>>) -> Response<Vec
                 Err(e) => respond(StatusCode::NOT_FOUND, "text/plain", e.into_bytes()),
             };
         }
+        // a PDF opened in the app's own writing screen (AllEditorPdfNative.swift: PDFKit pages, PencilKit ink), the way
+        // GoodNotes shows one; the web editor stays for AI, text and forms
+        if rest == "AEFiles/openPdfNative" {
+            let q: std::collections::HashMap<String, String> =
+                url::form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes()).into_owned().collect();
+            let dir = q.get("dir").map(String::as_str).unwrap_or("documents");
+            let result = file_target(app, dir, q.get("path").map(String::as_str).unwrap_or("")).and_then(|(_, path, coordinated)| {
+                if coordinated && !path.exists() && icloud_placeholder(&path).is_some() {
+                    coordinate(app, "download", None, &path).map_err(|e| format!("Cannot download from iCloud: {e}"))?;
+                }
+                tauri_plugin_ieum_mobile::office_native_call(app, "openPdfNative", json!({
+                    "path": path.to_string_lossy(),
+                    "title": q.get("title").cloned().unwrap_or_default(),
+                    "coordinated": coordinated,
+                }))
+            });
+            return json_response(result);
+        }
         if rest == "AEFiles/readFileRaw" || rest == "AEFiles/writeFileRaw" || rest == "AEFiles/appendFileRaw" {
             let q: std::collections::HashMap<String, String> =
                 url::form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes()).into_owned().collect();
