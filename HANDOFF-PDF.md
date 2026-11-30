@@ -24,10 +24,9 @@ never open PRs; after a merge, check CI (~14 min later: ieum-ios, xcode-open, We
 (`...` = `apps/mobile/src-tauri/plugins/tauri-plugin-ieum-mobile`.)
 
 Build: `node scripts/build-web.mjs` (≈3 min; writes `www/` and `office/`, commit `office/`). Check: `node scripts/dev/check-all.js`
-(37 scenarios). Ad-hoc tests: Playwright scripts that start `scripts/dev/mock-office.js <dir>` and open `http://localhost:8766/`
-(examples in git history of this file's commits; a 200 MB test PDF can be made with any scan-like generator).
+(37 scenarios). PDF tests: `scripts/dev/pdf/` (README there; `make-fixtures.py` makes the small and the 200 MB test PDFs).
 
-## 2. What exists (all merged to main by 6e4a56e)
+## 2. What exists (all merged to main; native pages stages 1–3 by 8a3a6f8)
 
 - **Pen**: Pencil draws on a canvas pen layer (`.ae-pen-layer`), committed to the document after 10 s idle or any other
   action (`__aeCommitInk`, one undo per stroke); 2/3-finger tap = undo/redo; native live ink (≈8 ms on device);
@@ -45,6 +44,9 @@ Build: `node scripts/build-web.mjs` (≈3 min; writes `www/` and `office/`, comm
   written, xref cached, read ahead ~4 s after open).
 - **Measured on device (build 398)**: pen latency ≈8 ms; appended save 260 KB in 521 ms; first page draw 1.2–4.2 s and
   first-save xref read 7.5 s (both addressed later, **not yet re-measured**).
+
+- **Native pages** stages 1–3 (§4): big PDFs drawn by PDFKit in tiles inside WebKit's scroll view; pinch zoomed natively;
+  no web pictures for those pages. Device-unverified.
 
 ## 3. Known limits
 
@@ -108,3 +110,20 @@ text layer, lasso, menus, AI.
   the text layer; a synthetic two-finger pinch sends 10 `pinch` messages and one page list after the editor's zoom
   changed; 'none' brings the web pictures back. check-all 37/37, zoom-writing and page-flip tests pass.
   Next for whoever continues: device results (진단 정보 '기기 페이지'), then the open questions above.
+- 2026-11-30: merged to main 8a3a6f8 (stages 2–3; stage 1 was fec425a). CI all green: ieum-ios (full app build, so the
+  Swift compiles), xcode-open, Web app check. PDF test scripts and a fixture generator saved in `scripts/dev/pdf/`.
+
+## 6. Next steps (in order)
+1. **Device check by the user** (main ≥ 8a3a6f8): open a big PDF, page through, pinch zoom, write, save; send
+   설정 › 진단 정보 (+ screenshots if something looks wrong). Look for `기기 페이지: 기기가 그림` and page/save timings.
+2. If `웹이 그림 (no native scroll view for the pages)`: WebKit gave the iframe's `.pdf-scroll` no UIScrollView. Plan B:
+   container behind the web view (webView non-opaque, page area transparent up the iframe chain), positioned from JS
+   scroll messages (`sc.scrollTop/Left` each frame); or make the PDF editor's scrolling element the top document.
+3. If pages cover ink/annotations: z-order inside the scroll view (zPosition) — try inserting the container under
+   WebKit's content view explicitly, or use the scroll view's layer `insertSublayer(at: 0)`.
+4. If the gray between pages turns white/black: the scroller background is drawn in a layer above our container —
+   draw the gray natively (container background) and make `.pdf-scroll` transparent while 'embed'.
+5. If tiles are slow on scans: lower tile scale while scrolling (`contentScaleFactor` 1 then 2), or cache a per-page
+   bitmap at screen size and draw tiles from it.
+6. Later (GoodNotes list): handwriting search (Vision), highlighter-only eraser, live stroke transform in the lasso,
+   resize after draw-and-hold before lifting, notebook templates.
