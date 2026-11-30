@@ -10,6 +10,17 @@ http.createServer((req, res) => {
   const u = new URL(req.url, 'http://x'); const p = decodeURIComponent(u.pathname)
   res.setHeader('Access-Control-Allow-Origin', '*')
   // documents as raw bytes (office.rs AEFiles/readFileRaw, writeFileRaw): path and dir in the query
+  // a page drawn by the device (office.rs AEFiles/pageImage, PDFKit there): poppler here, when installed
+  if (p === '/__ae/AEFiles/pageImage') {
+    const base = u.searchParams.get('dir') === 'support' ? SUP : DOCS, f = path.join(base, u.searchParams.get('path') ?? '')
+    const n = Number(u.searchParams.get('page') ?? 0) + 1, w = Math.round(Number(u.searchParams.get('width') ?? 800))
+    log.push('AEFiles.pageImage ' + n)
+    require('child_process').execFile('pdftoppm', ['-f', String(n), '-l', String(n), '-scale-to-x', String(w), '-scale-to-y', '-1', '-jpeg', '-singlefile', f], { encoding: 'buffer', maxBuffer: 64 << 20 }, (err, out) => {
+      if (err || !out.length) { res.writeHead(404); res.end(); return }
+      res.writeHead(200, { 'content-type': 'image/jpeg', 'access-control-allow-origin': '*' }); res.end(out)
+    })
+    return
+  }
   if (p === '/__ae/AEFiles/readFileRaw' || p === '/__ae/AEFiles/writeFileRaw' || p === '/__ae/AEFiles/appendFileRaw') {
     const chunks = []; req.on('data', (c) => chunks.push(c)); req.on('end', () => {
       const base = u.searchParams.get('dir') === 'support' ? SUP : DOCS, rel = u.searchParams.get('path') ?? ''

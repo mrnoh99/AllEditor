@@ -479,6 +479,35 @@ fn handle<R: Runtime>(app: &AppHandle<R>, req: Request<Vec<u8>>) -> Response<Vec
         }
         // documents as raw bytes (no base64 or JSON around them): a 200 MB PDF read as base64 text needed several
         // times its size in the page's memory at once, which an iPhone does not give a web view
+        // a big PDF's page drawn by the iPad itself (AllEditorPages.swift, PDFKit) as a JPEG: much faster on a scanned page
+        // than the PDF editor's own drawing in the page (shim/runtime/pdf-pencil.ts __aeNativePage)
+        if rest == "AEFiles/pageImage" {
+            let q: std::collections::HashMap<String, String> =
+                url::form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes()).into_owned().collect();
+            let dir = q.get("dir").map(String::as_str).unwrap_or("documents");
+            let result = file_target(app, dir, q.get("path").map(String::as_str).unwrap_or("")).and_then(|(_, path, _)| {
+                let args = json!({
+                    "path": path.to_string_lossy(),
+                    "page": q.get("page").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0),
+                    "width": q.get("width").and_then(|v| v.parse::<f64>().ok()).unwrap_or(1200.0),
+                    "key": q.get("key").cloned().unwrap_or_default(),
+                });
+                let out = tauri_plugin_ieum_mobile::office_native_call(app, "renderPageImage", args)?;
+                let data = out.get("data").and_then(Value::as_str).ok_or_else(|| "pageImage: no image".to_string())?;
+                B64.decode(data).map_err(|e| e.to_string())
+            });
+            return match result {
+                Ok(bytes) => Response::builder()
+                    .status(StatusCode::OK)
+                    .header(header::CONTENT_TYPE, "image/jpeg")
+                    .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                    // the key (the file's size) changes with every save: one page picture per version
+                    .header(header::CACHE_CONTROL, "max-age=3600")
+                    .body(bytes)
+                    .unwrap_or_else(|_| Response::new(Vec::new())),
+                Err(e) => respond(StatusCode::NOT_FOUND, "text/plain", e.into_bytes()),
+            };
+        }
         if rest == "AEFiles/readFileRaw" || rest == "AEFiles/writeFileRaw" || rest == "AEFiles/appendFileRaw" {
             let q: std::collections::HashMap<String, String> =
                 url::form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes()).into_owned().collect();

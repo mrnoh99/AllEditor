@@ -12,7 +12,7 @@ export const isTauriOffice = () => {
 /** a native host is present */
 export const isNative = () => isTauriOffice()
 
-const tauriBase = () => ((globalThis as any).__AE_NATIVE_BASE__ as string | undefined) ?? '/__ae/'
+export const tauriBase = () => ((globalThis as any).__AE_NATIVE_BASE__ as string | undefined) ?? '/__ae/'
 async function tauriCall(plugin: string, method: string, args: object): Promise<any> {
   const r = await fetch(tauriBase() + plugin + '/' + method, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(args) })
   let body: any = null

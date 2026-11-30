@@ -1,7 +1,7 @@
 // memfs-backed `fs` for the in-WebView "main process". Everything under DOCS_ROOT is
 // mirrored to the app's iOS Documents folder (Files app > AllEditor) via the native bridge.
 import { createFsFromVolume, Volume } from 'memfs'
-import { Directory, Filesystem, appendFileBytes, isNative, readFileBytes, readFileRange, writeFileBytes } from './native-files'
+import { Directory, Filesystem, appendFileBytes, isNative, readFileBytes, readFileRange, tauriBase, writeFileBytes } from './native-files'
 
 export const DOCS_ROOT = '/Documents'
 export const vol = new Volume()
@@ -299,6 +299,14 @@ export function remoteAppendTarget(path: string): { size: number; commit(bytes: 
       docPath = n; docWrites++
     },
   }
+}
+
+/** a page of a big document kept on the device, drawn by the iPad (office.rs AEFiles/pageImage) at a pixel width; the
+ *  file's length keys it, so a saved version draws anew. null for any other document */
+export function devicePageUrl(path: string, pageIndex: number, width: number): string | null {
+  const n = npath(path)
+  if (!native() || !remote.has(n) || !lazy.has(n) || inVol(n)) return null
+  return `${tauriBase()}AEFiles/pageImage?path=${encodeURIComponent(rel(n))}&dir=${dirOfRoot(rootOf(n))}&page=${pageIndex}&width=${Math.round(width)}&key=${lazy.get(n)!.size}`
 }
 
 export default fs
