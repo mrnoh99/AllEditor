@@ -78,7 +78,7 @@ const SOURCE_EDITS = {
     ["    onCommit(pending)\n  }\n",
      "    // a highlighter stroke over text marks that text (a real highlight) instead of staying a stroke\n    if (pending.kind === 'ink' && (pending as any).opacity !== undefined && (globalThis as any).__aeHighlightText?.((globalThis as any).__aeHlPts ?? [])) return\n    // [AllEditor] a big PDF: the stroke waits on screen while the Pencil keeps writing, and the strokes go into the\n    // document together once it rests (each one added alone held the page for 0.4 s on an iPad; pdf-pencil.ts)\n    if (pending.kind === 'ink' && (globalThis as any).__aeHoldInk?.(() => { aeCommitRef.current(pending); setAeHeld((h) => h.filter((x) => x !== pending)) })) {\n      setAeHeld((h) => [...h, pending])\n      return\n    }\n    onCommit(pending)\n  }\n"],
     ["            <polyline\n              key={i}\n              points={pts.join(' ')}\n              fill=\"none\"\n              stroke={stroke}\n",
-     "            <polyline\n              key={i}\n              points={pts.join(' ')}\n              fill=\"none\"\n              stroke={stroke}\n              strokeOpacity={hit ? undefined : ((d as any).opacity ?? undefined)}\n"],
+     "            <polyline\n              key={i}\n              points={pts.join(' ')}\n              fill=\"none\"\n              stroke={stroke}\n              // [AllEditor] a highlighter stroke: drawn whole, then made see-through (opacity on the element). With\n              // stroke-opacity the iPad painted each segment apart and their round ends overlapped into darker dots\n              opacity={hit ? undefined : ((d as any).opacity ?? undefined)}\n"],
     ["              key={d.id}\n              className={`pdf-draw-shape${d.id === selectedId ? ' pdf-draw-selected' : ''}`}\n",
      "              key={d.id}\n              data-ae-id={d.id}\n              className={`pdf-draw-shape${d.id === selectedId ? ' pdf-draw-selected' : ''}`}\n"],
   ],
@@ -126,7 +126,7 @@ const SOURCE_EDITS = {
     ["  const ap = pdfDoc.context.stream(ops.join('\\n'), {\n    Type: 'XObject',\n    Subtype: 'Form',\n    BBox: rect,\n",
      "  // [AllEditor] the highlighter: a see-through pen stroke (CA, multiplied over the page like a marker)\n  const aeOp = d.kind === 'ink' && typeof (d as any).opacity === 'number' && (d as any).opacity < 1 ? ((d as any).opacity as number) : null\n  if (aeOp !== null) ops.unshift('/AEHL gs')\n  const ap = pdfDoc.context.stream(ops.join('\\n'), {\n    Type: 'XObject',\n    Subtype: 'Form',\n    BBox: rect,\n    ...(aeOp !== null ? { Resources: { ExtGState: { AEHL: { Type: 'ExtGState', CA: aeOp, ca: aeOp, BM: 'Multiply' } } } } : {}),\n"],
     ["  if (d.kind === 'ink') annot.set(PDFName.of('InkList'), pdfDoc.context.obj(d.paths))\n",
-     "  if (d.kind === 'ink') annot.set(PDFName.of('InkList'), pdfDoc.context.obj(d.paths))\n  if (aeOp !== null) annot.set(PDFName.of('CA'), pdfDoc.context.obj(aeOp))\n"],
+     "  if (d.kind === 'ink') annot.set(PDFName.of('InkList'), pdfDoc.context.obj(d.paths))\n  // [AllEditor] the see-through is in the appearance alone (its /AEHL state): a /CA on the annotation as well made\n  // viewers that honour both (Preview, PDFKit) draw it twice as faint\n"],
   ],
   'apps/docs/src/main/docs-main.ts': [
     // the archive of opened originals: 500 MB of a desktop disk is too much of an iPad's; 50 MB keeps the recent ones
