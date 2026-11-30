@@ -193,7 +193,12 @@ Decision: on the iPad a PDF opens in a native screen, not the web editor. The we
   → `openNativePdf` (native-files.ts); messages back: `ae-native-pdf` {action: closed|editor, size} → `changedOnDevice`
   (fs.ts: drops the page's memfs copy, new size) and, for editor, `openPath(p, false, true)` (web); `ae-native-note` →
   진단 정보.
-- Not done yet: search (🔍), bookmarks, templates, zoom writing, shapes, text boxes in the native screen; rotated-page
-  ink; incremental save (PDFKit rewrites the whole file).
+- Added (user chose option 2, 2026-11-30: move what is used often into the native screen, keep the web editor deep in
+  the menu for AI / body text / forms / conversion — ⋯ › 고급 › 편집기에서 열기):
+  🔍 search (`isFindInteractionEnabled`, system find bar); 🔖 bookmark this page + the outline (two levels) to go to;
+  tools 글자 선택 (finger/Pencil selects text; 형광펜 · 밑줄 · 취소선 · 복사 → Highlight/Underline/StrikeOut annotations
+  by line) and 글상자 (tap → text → FreeText in the pen color); tap on a non-ink mark → 지우기; ⋯ › 페이지: 앞으로/뒤로
+  옮기기, 다른 PDF 가져오기 (after this page, document picker).
+- Not done yet: templates, zoom writing, shapes, signatures; rotated-page ink; incremental save (PDFKit rewrites the
+  whole file).
 - Status: written; **Swift unverified until CI builds it and the user tries it on the iPad**.
-
