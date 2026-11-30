@@ -1,7 +1,10 @@
 import * as z from 'browserify-zlib'
 // @ts-ignore
 import * as brotliNs from 'brotli/decompress.js'
-const brotli: any = (brotliNs as any).default ?? brotliNs
+// the package exports { decompress } (CommonJS): taking the module itself for the function made every brotli
+// decompression throw (WOFF2 fonts among them)
+const brotliMod: any = (brotliNs as any).default ?? brotliNs
+const brotli: any = typeof brotliMod === 'function' ? brotliMod : brotliMod.decompress
 const zz: any = z
 const table = new Uint32Array(256).map((_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0 })
 export const crc32 = (d: Uint8Array | string, init = 0) => { const b = typeof d === 'string' ? new TextEncoder().encode(d) : d; let c = ~init >>> 0; for (const x of b) c = table[(c ^ x) & 255] ^ (c >>> 8); return ~c >>> 0 }

@@ -82,6 +82,10 @@ const SOURCE_EDITS = {
     ["              key={d.id}\n              className={`pdf-draw-shape${d.id === selectedId ? ' pdf-draw-selected' : ''}`}\n",
      "              key={d.id}\n              data-ae-id={d.id}\n              className={`pdf-draw-shape${d.id === selectedId ? ' pdf-draw-selected' : ''}`}\n"],
   ],
+  'packages/font-metrics/src/sfnt.ts': [
+    ["export function* systemFontFiles(): Generator<string> {\n",
+     "export function* systemFontFiles(): Generator<string> {\n  // [AllEditor] the bundled \ub098\ub214\uace0\ub515 in the page's font folder first (shim/runtime/font-files.ts)\n  ;(globalThis as any).__aeEnsureFonts?.()\n"],
+  ],
   'apps/pdf/src/main/save-pdf.ts': [
     ["    doc.addPage([blank.width, blank.height])\n",
      "    // [AllEditor] a notebook's new page gets its paper (shim/runtime/pdf-append.ts)\n    ;(globalThis as any).__aeNotebookPage?.(doc, doc.addPage([blank.width, blank.height]))\n"],
