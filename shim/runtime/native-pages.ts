@@ -18,6 +18,23 @@ let failedKey = ''
 let readyKey = '', loadingKey = ''
 let lastSent = ''
 let shown = new Set<HTMLElement>()
+// the pages near the viewport, kept by an IntersectionObserver: reading the place of every page each frame (3341 in
+// a big PDF) cost the page time while the Pencil was writing
+const near = new Set<HTMLElement>()
+let io: IntersectionObserver | null = null, ioRoot: Element | null = null, ioCount = -1
+function watchPages(sc: HTMLElement) {
+  const pages = sc.querySelectorAll<HTMLElement>('.pdf-page')
+  if (io && ioRoot === sc && ioCount === pages.length) return
+  io?.disconnect(); near.clear()
+  io = new IntersectionObserver((es) => { for (const e of es) { const el = e.target as HTMLElement; if (e.isIntersecting) near.add(el); else near.delete(el) } }, { root: sc, rootMargin: '1100px 0px' })
+  for (const p of pages) io.observe(p)
+  ioRoot = sc; ioCount = pages.length
+}
+// nothing to do while the Pencil writes (the pages do not move)
+let penDown = false
+addEventListener('pointerdown', (e) => { if (e.pointerType === 'pen') penDown = true }, true)
+addEventListener('pointerup', (e) => { if (e.pointerType === 'pen') penDown = false }, true)
+addEventListener('pointercancel', (e) => { if (e.pointerType === 'pen') penDown = false }, true)
 
 const CSS = `
 html.ae-native-pages .pdf-page.ae-nshown{background:transparent !important}
@@ -80,7 +97,7 @@ function tick() {
   const h = handler()
   // a pinch: the app zooms its pages itself, from the fingers (pinch.ts posts {pinch}); the pages are sent again once
   // the editor has laid them out at the new zoom
-  if (g.__aePinching?.()) return
+  if (g.__aePinching?.() || penDown) return
   const sc = document.querySelector<HTMLElement>('.pdf-scroll')
   if (!h || !sc || switchedOff() || !visibleTab() || !bigDoc() || document.querySelector('.pdf-night')) {
     if (h) off()
@@ -98,7 +115,9 @@ function tick() {
   const top = sr.top + sc.clientTop, left = sr.left + sc.clientLeft
   const pages: number[][] = []
   const els = new Set<HTMLElement>()
-  for (const pe of sc.querySelectorAll<HTMLElement>('.pdf-page')) {
+  watchPages(sc)
+  for (const pe of near) {
+    if (!pe.isConnected) { near.delete(pe); continue }
     const r = pe.getBoundingClientRect()
     // the pages within a screen (at least 1000 px) above and below what shows: more than the editor keeps drawn
     // (PdfPage: 800 px), so a page the web leaves to the app (stage 3) is always one the app has
@@ -111,6 +130,7 @@ function tick() {
     pages.push([i, round(r.left - left + sc.scrollLeft), round(r.top - top + sc.scrollTop), round(r.width), round(r.height)])
     els.add(pe)
   }
+  pages.sort((a, b) => a[0]! - b[0]!)
   const [fx, fy] = frameOffset()
   const msg = {
     on: true, key,
