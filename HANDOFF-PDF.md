@@ -145,6 +145,12 @@ text layer, lasso, menus, AI.
   the waiting pen-layer strokes on every touch outside the page's draw layer — including each new stroke in the pad — so
   earlier strokes left the pad's ink layer and came back only when the drawing-layer picture reloaded. Fix: touches in
   `.ae-zoom-panel, .ae-zoom-box` don't flush. Test `scripts/dev/pdf/t-zoom-write.js` (4 strokes: none put in, all inked).
+- 2026-11-30, device (build 437): `기기 페이지 선명하게` works (≈11 ms per screen-size render); pen lag ~9 ms; commits
+  mostly 18–106 ms. Screenshots: some natively drawn pages **white**, some **blurry** after paging around. Cause: light
+  rows replace a page's element when it is drawn in full; native-pages.ts (and the crop overlay) kept watching the old
+  element, so the page was neither drawn by the web (stage 3 skip) nor listed to the app. Fix: every `.pdf-page`
+  element is observed as it appears (WeakSet, checked every 400 ms), disconnected ones dropped. Test
+  `scripts/dev/pdf/t-npages-long.js` (200-page 200 MB PDF: no page on screen left neither drawn nor listed).
 ## 6. Next steps (in order)
 0. Device check of build ≥ this: stroke commits should drop well under 0.4 s (light rows); saved strokes in colour;
    saves of a 200 MB iCloud PDF keep working (watch for 'Cannot download from iCloud' / 'no longer at').

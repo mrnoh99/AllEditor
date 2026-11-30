@@ -436,18 +436,20 @@ let detailNotes = 0
 // the pages on or near the screen, kept by an IntersectionObserver: going over every page of a 3341-page PDF each
 // time cost the page time
 const detailSeen = new Set<HTMLElement>()
-let detailIo: IntersectionObserver | null = null, detailRoot: Element | null = null, detailCount = -1, detailCountAt = 0
+let detailIo: IntersectionObserver | null = null, detailRoot: Element | null = null, detailAt = 0
+let detailObserved = new WeakSet<Element>()
 function detailNear(sc: HTMLElement): Set<HTMLElement> {
+  if (!detailIo || detailRoot !== sc) {
+    detailIo?.disconnect(); detailSeen.clear(); detailObserved = new WeakSet()
+    detailIo = new IntersectionObserver((es) => { for (const e of es) { const el = e.target as HTMLElement; if (e.isIntersecting) detailSeen.add(el); else detailSeen.delete(el) } }, { root: sc, rootMargin: '200px 0px' })
+    detailRoot = sc; detailAt = 0
+  }
+  // new page elements (a light row drawn in full replaces them) are watched too
   const now = performance.now()
-  if (!detailIo || detailRoot !== sc || now - detailCountAt > 1000) {
-    detailCountAt = now
-    const pages = sc.querySelectorAll<HTMLElement>('.pdf-page')
-    if (!detailIo || detailRoot !== sc || pages.length !== detailCount) {
-      detailIo?.disconnect(); detailSeen.clear()
-      detailIo = new IntersectionObserver((es) => { for (const e of es) { const el = e.target as HTMLElement; if (e.isIntersecting) detailSeen.add(el); else detailSeen.delete(el) } }, { root: sc, rootMargin: '200px 0px' })
-      for (const p of pages) detailIo.observe(p)
-      detailRoot = sc; detailCount = pages.length
-    }
+  if (now - detailAt > 400) {
+    detailAt = now
+    for (const p of sc.querySelectorAll<HTMLElement>('.pdf-page')) if (!detailObserved.has(p)) { detailObserved.add(p); detailIo.observe(p) }
+    for (const el of detailSeen) if (!el.isConnected) { detailSeen.delete(el); detailIo.unobserve(el) }
   }
   return detailSeen
 }
