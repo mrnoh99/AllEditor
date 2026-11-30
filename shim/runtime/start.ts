@@ -14,6 +14,7 @@ import { typedPath } from './folders'
 import { showLoading } from './loading'
 import { installDiag } from './diag'
 import { installDictationInsert } from './dictation-insert'
+import './font-files' // the bundled 나눔고딕 as an installed font (PDF text, Word measurements)
 import { installPencilUi } from './pencil-ui'
 import { installCloseGuard } from './close-guard'
 import { installKeyboardBar } from './kb-bar'

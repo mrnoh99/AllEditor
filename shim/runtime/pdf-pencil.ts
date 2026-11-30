@@ -318,6 +318,19 @@ window.addEventListener('pointerdown', (e) => {
   flushInk()
 }, true)
 window.addEventListener('pointerup', (e) => { if (held.length && e.pointerType === 'pen' && !heldTimer) heldTimer = window.setTimeout(flushInk, 1500) }, true)
+// a short pen stroke ends as a click on the page, which the editor answered with its page click (finding a saved mark
+// under it, selecting): 0.4 s on a 200 MB PDF after every short stroke (진단 정보). A click right after the pen lifted
+// from the drawing layer is the stroke's, not a click
+let penUpAt = 0
+window.addEventListener('pointerup', (e) => { if (e.pointerType === 'pen' && (e.target as Element | null)?.closest?.('.pdf-draw-active')) penUpAt = performance.now() }, true)
+for (const type of ['click', 'dblclick'] as const) {
+  window.addEventListener(type, (e) => {
+    if (performance.now() - penUpAt > 350) return
+    const t = e.target as Element | null
+    if (!t?.closest?.('.pdf-scroll') || t.closest('button, input, textarea, select, a, [contenteditable=true]')) return
+    e.stopImmediatePropagation(); e.preventDefault()
+  }, true)
+}
 window.addEventListener('keydown', (e) => {
   if (!held.length) return
   // ⌘S with strokes held: they go in, and the save runs once the editor shows them
