@@ -86,6 +86,10 @@ const SOURCE_EDITS = {
     ["export function* systemFontFiles(): Generator<string> {\n",
      "export function* systemFontFiles(): Generator<string> {\n  // [AllEditor] the bundled \ub098\ub214\uace0\ub515 in the page's font folder first (shim/runtime/font-files.ts)\n  ;(globalThis as any).__aeEnsureFonts?.()\n"],
   ],
+  'apps/pdf/src/renderer/PdfPage.tsx': [
+    ["      const context = canvas.getContext('2d', { alpha: false, willReadFrequently: true })\n",
+     "      // [AllEditor] the page bitmap stays on the graphics chip: read back for a pixel now and then (paper colour), not\n      // often, and a canvas kept in memory for reading made every redraw over a big scan page slow on the iPad\n      const context = canvas.getContext('2d', { alpha: false, willReadFrequently: false })\n"],
+  ],
   'apps/pdf/src/main/save-pdf.ts': [
     ["    doc.addPage([blank.width, blank.height])\n",
      "    // [AllEditor] a notebook's new page gets its paper (shim/runtime/pdf-append.ts)\n    ;(globalThis as any).__aeNotebookPage?.(doc, doc.addPage([blank.width, blank.height]))\n"],

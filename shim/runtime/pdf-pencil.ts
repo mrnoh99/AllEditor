@@ -348,7 +348,8 @@ window.addEventListener('keydown', (e) => {
 document.addEventListener('visibilitychange', () => flushInk())
 window.addEventListener('pagehide', () => flushInk())
 
-// ---- the big-PDF pen layer: on a PDF over 30 MB the Pencil's pen does not go through the editor while it writes. Each
+// ---- the pen layer: the Pencil's pen does not go through the editor while it writes (on a 200 MB scan the editor took
+// 0.4 s per stroke on an iPad; every PDF works the same way). Each
 // stroke is drawn on a canvas of its own over the pages and kept in the page's PDF coordinates; the strokes go into the
 // document together (App.tsx __aeCommitInk, one undo step) once the Pencil has rested a few seconds, or at once on a
 // finger, a key, another tool, a save, the tab closing or the app leaving. Two fingers tapped take back the last
@@ -410,7 +411,8 @@ function penLayerCommit(): number {
   penRedraw()
   return true
 }
-const PEN_IDLE_MS = 4000
+/** the strokes wait while the Pencil writes: they go in after it has rested this long (or at once on anything else) */
+const PEN_IDLE_MS = 10000
 
 // ---- the stroke kept: a light smoothing of the Pencil's points (DrawLayer.tsx aeFinish) ----
 ;(window as any).__aeSmooth = (path: number[]): number[] => {
@@ -887,7 +889,8 @@ export function installPdfPencil() {
   {
     const g = window as any
     let cur: { id: number; origIdx: number; pts: number[]; color: [number, number, number] } | null = null
-    const usesLayer = (e: PointerEvent) => e.pointerType === 'pen' && bigDoc() && inkArmed() && !hlOn && !eraserOn && !lassoOn
+    // every PDF: on a small one the editor is quicker, but the stroke still waits on nothing while the Pencil writes
+    const usesLayer = (e: PointerEvent) => e.pointerType === 'pen' && inkArmed() && !hlOn && !eraserOn && !lassoOn
     const onPen = (e: PointerEvent) => {
       if (e.type === 'pointerdown') {
         if (!usesLayer(e)) return
