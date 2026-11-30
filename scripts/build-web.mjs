@@ -302,6 +302,10 @@ const SOURCE_EDITS = {
   ],
   // the same "폭 맞춤" button in PDF (its own chooseFit('width')) and PowerPoint (fit the slide, zoomToFit)
   'apps/pdf/src/renderer/App.tsx': [
+    // [AllEditor] the writing screen under the ribbon (shim/runtime/native-host.ts, HANDOFF-PDF §9.4): before a web command the
+    // editor reads the file the screen just saved; afterwards the editor saves what the command changed
+    ["  // Re-read the signatures whenever the document on screen is (re)loaded: a save rewrites the\n",
+     "  ;(window as any).__aeReloadDoc = () => reloadFromDisk()\n  ;(window as any).__aeSaveDoc = (autosave?: boolean) => save(autosave ?? true)\n  // Re-read the signatures whenever the document on screen is (re)loaded: a save rewrites the\n"],
     // [AllEditor] the editor's own labels, so the ribbon's page / view buttons can be told apart in any language
     // (shim/runtime/native-host.ts mapRibbon, HANDOFF-PDF §9 stage 2)
     ["  const { lang, t } = useI18n()\n",

@@ -91,6 +91,26 @@ const { chromium } = require('playwright'); const { spawn } = require('child_pro
     await f.evaluate((rgb) => window.postMessage({ type: 'ae-native-pdf', action: 'state', id: window.__aeDocPath(), tool: 'pen', writing: true, color: rgb, width: 4, page: 2, pages: 5 }, '*'), rgb0); await p.waitForTimeout(300)
     ok(await f.evaluate(() => [...document.querySelectorAll('.ae-q-width.active')].map(e => e.dataset.w).join() === '4'), 'state: width 4 active')
     ok(await f.evaluate(() => document.querySelectorAll('.ae-q-color.active').length === 1), 'state: one color active')
+    // stage 3: a command only the web engine can do: flush the screen first, the editor reads the file, then the click runs
+    await f.evaluate(() => { window.__t3 = { reload: 0, clicks: [], save: 0 }; let r = window.__aeReloadDoc, sv = window.__aeSaveDoc /* the editor re-assigns both on every render: count through accessors */; Object.defineProperty(window, '__aeReloadDoc', { configurable: true, get: () => async () => { window.__t3.reload++; return r?.() }, set: (v) => { r = v } }); Object.defineProperty(window, '__aeSaveDoc', { configurable: true, get: () => async (a) => { window.__t3.save++; return sv?.(a) }, set: (v) => { sv = v } })
+      window.addEventListener('click', (e) => { if (e.target.closest?.('.ribbon-body button') && !e.isTrusted) window.__t3.clicks.push(e.target.closest('button').textContent.trim().slice(0, 12)) }, true) })
+    await f.evaluate(() => window.postMessage({ type: 'ae-native-pdf', action: 'saved', id: window.__aeDocPath(), size: 123 }, '*')) // the screen saved: the editor's copy is stale
+    await f.locator('button.ribbon-tab', { hasText: /^홈$/ }).first().click().catch(() => {}); await p.waitForTimeout(600)
+    const nflush0 = (await log()).filter(m => m.action === 'flush').length
+    await f.locator('.ribbon-body button', { hasText: 'AI 요약' }).first().evaluate((e) => e.click()); await p.waitForTimeout(500)
+    ok((await log()).filter(m => m.action === 'flush').length === nflush0 + 1, 'unmapped AI 요약: the screen is asked to flush first')
+    ok(await f.evaluate(() => window.__t3.clicks.length === 0), 'the web click has not run before the screen answered')
+    await f.evaluate(() => window.postMessage({ type: 'ae-native-pdf', action: 'flushed', id: window.__aeDocPath(), ok: true }, '*')); await p.waitForTimeout(1500)
+    const t3 = await f.evaluate(() => window.__t3)
+    ok(t3.reload === 1, 'the editor re-read the file (stale after the screen saved): ' + JSON.stringify(t3))
+    ok(t3.clicks.length === 1 && /AI 요약/.test(t3.clicks[0]), 'then the click ran in the web editor')
+    await f.waitForTimeout(3200)
+    ok(await f.evaluate(() => window.__t3.save >= 1), 'afterwards the editor saves what the command changed')
+    // a failed flush: the command does not run
+    const c0 = t3.clicks.length
+    await f.locator('.ribbon-body button', { hasText: 'AI 핵심 요점' }).first().evaluate((e) => e.click()); await p.waitForTimeout(300)
+    await f.evaluate(() => window.postMessage({ type: 'ae-native-pdf', action: 'flushed', id: window.__aeDocPath(), ok: false }, '*')); await p.waitForTimeout(800)
+    ok(await f.evaluate((n) => window.__t3.clicks.length === n, c0), 'flush failed → the command is not run')
     // an unmapped button (AI / convert / anything else) is left to the web editor
     const n0 = (await cmds()).length
     await f.locator('button.ribbon-tab').first().click().catch(() => {}); await p.waitForTimeout(300)

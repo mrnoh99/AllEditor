@@ -411,8 +411,27 @@ a MutationObserver on `[role=dialog], .modal, .popover` in the frame).
   `scaleFactor`, fit width = `autoScales`). Hosted top row: ‹ home, 🔍, ✨ AI and the writing-off button are hidden
   (`ribbonRedundant`); ▦ pages, ⇪ share, ↶ ↷, 🔖, ➕ and ⋯ stay (the ribbon has no equivalent).
   Test: `t-native-ribbon.js` (page/view checks added, all pass).
-- **Not done:** stage 3 (web commands: flush → replay → reload), the ribbon ▾ menus (pen color list, eraser size) are web-only and
-  hidden while hosted, 책갈피/스크롤 방향/두 페이지 stay in the ⋯ menu.
+- **Stage 3 (written, mock-verified for the JS side; Swift unverified):** commands only the web engine does (AI, convert, edit
+  text, forms, watermark, split/merge, … = any unmapped `.ribbon-body button`).
+  - JS (`native-host.ts`): the click is stopped, `{action:'flush'}` goes to Swift, Swift saves (`flushForWeb` → `save`) and answers
+    `{type:'ae-native-pdf', action:'flushed', ok}`; if the screen saved since the editor read the file (`webStale`, set by
+    'saved') or had unsaved work, the editor re-reads it (`__aeReloadDoc` = the editor's `reloadFromDisk`, build-web.mjs pair),
+    then the click is replayed (`bypass` flag). Failed flush → the command is not run. ~2.5 s after the click (and when a web
+    dialog closes: MutationObserver on `.pdf-modal-mask` / `[role=dialog]`) the editor saves what the command changed
+    (`__aeSaveDoc` = `save(true)`, a no-op when nothing changed). While a web dialog shows, the screen is hidden (`visible:false`).
+  - Swift: a 1.5 s timer (`startWatching`, started with the ribbon, stopped in `removeHosted`) compares the file's size and
+    modification date with its own last write (`stamp`, updated after quick/full saves); an outside change while the screen is
+    clean → `reloadDocument()` (reads the file into memory, keeps page and zoom, drops canvases/drawings/taken, diagnostic line
+    `필기 화면 다시 읽기: N쪽, … ms`). `doc` is now `var`. An outside change while the screen has unsaved work is ignored until
+    it saves (its next save overwrites the web command's change — rare, the flush runs first).
+  - Test: `t-native-ribbon.js` (flush before the click, no click before the answer, editor re-read, click replayed, editor
+    save afterwards, failed flush → not run).
+- **Device checklist for §9 (nothing tried on the iPad yet):** each mapped button changes the screen; the ribbon's active tool follows
+  Pencil double tap and the screen's own changes; AI 요약 after writing sees the new strokes; 워터마크 / 회전 (web) → the screen shows
+  it after the reload; a 3341-page file's reload time; web dialogs appear above (the screen is hidden while they show); ✨ is
+  hidden (the ribbon's AI buttons open the left AI panel).
+- **Not done:** the ribbon ▾ menus (pen color list, eraser size) are web-only and hidden while hosted; 책갈피 / 스크롤 방향 / 두 페이지
+  stay in the ⋯ menu; web-side dirty edits are saved by autosave only (the ribbon's 저장 is the screen's).
 
 ### 9.5 Stages and checks
 1. Ribbon visible + bars slimmed + stage-1 commands + state echo. Test: extend `scripts/dev/pdf/t-native-host.js`

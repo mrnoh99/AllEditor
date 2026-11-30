@@ -78,6 +78,8 @@ final class AENativePdfHandler: NSObject, WKScriptMessageHandler {
             vc.setRibbonHosted((m["on"] as? Bool) ?? true)
         case "cmd":
             vc.ribbon((m["cmd"] as? String) ?? "", m)
+        case "flush":
+            vc.flushForWeb()
         default: break
         }
     }
@@ -140,7 +142,7 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
     enum Tool { case pen, eraser, marker, lasso, select, text }
     private var inking: Bool { tool == .pen || tool == .eraser || tool == .marker || tool == .lasso }
     private let textTap = UITapGestureRecognizer()
-    let doc: PDFDocument
+    var doc: PDFDocument
     let path: String
     let titleText: String
     let coordinated: Bool
@@ -429,6 +431,7 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
         toolsHeight?.constant = on ? 0 : 54
         toolsBar.isHidden = on
         for v in ribbonRedundant { v.isHidden = on }
+        if on { startWatching() } else { stopWatching() }
         view.layoutIfNeeded()
         reportState()
     }
@@ -531,6 +534,62 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
         default: break
         }
         reportState()
+    }
+
+    // MARK: the file changed under the screen (a web command saved it): read it again (HANDOFF-PDF §9.4)
+
+    private var saving = false
+    private var stamp: (Int, Date)?
+    private var watchTimer: Timer?
+
+    private func fileStamp() -> (Int, Date)? {
+        guard let a = try? FileManager.default.attributesOfItem(atPath: path), let size = (a[.size] as? NSNumber)?.intValue,
+              let when = a[.modificationDate] as? Date else { return nil }
+        return (size, when)
+    }
+
+    /// the ribbon is up: the editor behind it may save this file (AI, convert, edit text, forms…)
+    private func startWatching() {
+        stamp = fileStamp()
+        watchTimer?.invalidate()
+        watchTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in self?.checkFile() }
+    }
+
+    private func stopWatching() { watchTimer?.invalidate(); watchTimer = nil }
+
+    private func checkFile() {
+        guard !saving, !dirty, let now = fileStamp() else { return } // unsaved work here wins until it is saved
+        if let s = stamp, s.0 == now.0, s.1 == now.1 { return }
+        stamp = now
+        reloadDocument()
+    }
+
+    /// the document read again from the file: same page and zoom, the ink taken from the new file when its pages show
+    private func reloadDocument() {
+        let t0 = CACurrentMediaTime()
+        let url = URL(fileURLWithPath: path)
+        let size = stamp?.0 ?? 0
+        let fresh: PDFDocument?
+        if size > 0 && size <= 400 * 1024 * 1024, let data = try? Data(contentsOf: url) { fresh = PDFDocument(data: data) } else { fresh = PDFDocument(url: url) }
+        guard let next = fresh, !next.isLocked, next.pageCount > 0 else { return }
+        let pageIndex = pdfView.currentPage.map { doc.index(for: $0) } ?? 0
+        let scale = pdfView.scaleFactor, auto = pdfView.autoScales
+        canvases.removeAll(); drawings.removeAll(); taken.removeAll(); inkChanged.removeAll(); canvasPage.removeAll(); settled.removeAll()
+        structural = false
+        doc = next
+        pdfView.document = next
+        if !auto { pdfView.scaleFactor = scale }
+        if let p = next.page(at: min(pageIndex, next.pageCount - 1)) { pdfView.go(to: p) }
+        pageChanged()
+        AEPdfNative.note("필기 화면 다시 읽기: \(next.pageCount)쪽, \(Int((CACurrentMediaTime() - t0) * 1000)) ms")
+    }
+
+    /// the tab asks for the screen's work to be in the file before the editor runs a command
+    func flushForWeb() {
+        save { [weak self] ok in
+            guard let self else { return }
+            AEPdfNative.post(["type": "ae-native-pdf", "action": "flushed", "id": self.hostId, "ok": ok])
+        }
     }
 
     private func choose(_ t: Tool) {
@@ -866,6 +925,7 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
     }
 
     func removeHosted() {
+        stopWatching()
         if AEPdfNative.hosts[hostId] === self { AEPdfNative.hosts[hostId] = nil }
         willMove(toParent: nil)
         view.removeFromSuperview()
@@ -1142,6 +1202,7 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
     /// pen strokes only: the changed pages' ink as an update at the end of the file (shim/home/home.ts
     /// __aeNativeSaveInk → pdf-append.ts), a few kilobytes instead of the whole file; the whole write if that fails
     private func quickSave(_ wv: WKWebView, _ done: @escaping (Bool) -> Void) {
+        saving = true
         status.text = "저장 중…"
         let t0 = CACurrentMediaTime()
         var pages: [[String: Any]] = []
@@ -1167,6 +1228,8 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
             guard let self else { return }
             var ok = false
             if case .success(let v) = result, let d = v as? [String: Any], (d["ok"] as? Bool) == true { ok = true }
+            self.saving = false
+            self.stamp = self.fileStamp()
             if ok {
                 self.dirty = false
                 self.inkChanged.removeAll()
@@ -1183,6 +1246,7 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
     }
 
     private func fullSave(_ done: @escaping (Bool) -> Void) {
+        saving = true
         status.text = "저장 중…"
         view.isUserInteractionEnabled = false
         // a moment for the label to show: the write holds the screen (PDFKit is not to be written while it draws)
@@ -1206,6 +1270,8 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
             // the strokes stay the canvases' (drawn once, still erasable): out of the pages again
             for (page, a) in added { page.removeAnnotation(a) }
             view.isUserInteractionEnabled = true
+            saving = false
+            stamp = fileStamp()
             if ok { dirty = false; structural = false; inkChanged.removeAll(); status.text = "저장됨"; tell("saved"); reportState() } else { status.text = "저장 실패" }
             AEPdfNative.note("필기 화면 저장: \(added.count)획, 쓰기 \(Int((tw - t0) * 1000)) ms · 바꾸기 \(Int((CACurrentMediaTime() - tw) * 1000)) ms")
             if !ok {

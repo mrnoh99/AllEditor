@@ -110,6 +110,14 @@ function frameOffset(): [number, number] {
 }
 
 g.__aeMapRibbon = mapRibbon // (tests, console)
+// ---- web commands (HANDOFF-PDF §9.4): the screen's ink goes into the file before the editor runs a command ----
+const DIALOGS = '.pdf-modal-mask, [role="dialog"], [aria-modal="true"]'
+let nativeDirty = false // the screen has unsaved work (state message)
+let webStale = false // the screen saved since the editor read the file
+let flushWaiter: ((ok: boolean) => void) | null = null
+let bypass = false // the replayed click of a web command
+let webSaveTimer: ReturnType<typeof setTimeout> | undefined
+
 export function installNativeHost() {
   const path = String(g.__aeDocPath?.() ?? new URLSearchParams(location.search).get('open') ?? '')
   if (!path || !wanted(path)) return
@@ -130,7 +138,7 @@ export function installNativeHost() {
     if (h && opened) {
       const main = document.querySelector<HTMLElement>('.app-main')
       const dock = document.querySelector<HTMLElement>('.ai-dock')
-      let visible = !document.hidden
+      let visible = !document.hidden && !document.querySelector(DIALOGS) // a web dialog needs the screen's place
       try { const fe = window.frameElement as HTMLElement | null; if (fe && (fe.hidden || fe.offsetParent === null)) visible = false } catch {}
       const m = main?.getBoundingClientRect() ?? { left: 0, top: 0, right: innerWidth, bottom: innerHeight }
       const left = dock ? Math.max(m.left, dock.getBoundingClientRect().right) : m.left
@@ -147,11 +155,42 @@ export function installNativeHost() {
     requestAnimationFrame(place)
   }
   requestAnimationFrame(place)
+  const flushNative = () => new Promise<boolean>((resolve) => {
+    const t = setTimeout(() => { flushWaiter = null; resolve(false) }, 30000)
+    flushWaiter = (ok) => { clearTimeout(t); flushWaiter = null; resolve(ok) }
+    try { handler()?.postMessage({ action: 'flush', id }) } catch { clearTimeout(t); flushWaiter = null; resolve(false) }
+  })
+  const scheduleWebSave = () => {
+    clearTimeout(webSaveTimer)
+    // what the command changed goes into the file (autosave: nothing to write when nothing changed)
+    webSaveTimer = setTimeout(() => { void Promise.resolve(g.__aeSaveDoc?.(true)).catch(() => {}) }, 2500)
+  }
+  const runWebCommand = async (btn: HTMLButtonElement) => {
+    const ok = await flushNative()
+    if (!ok) { note('필기 화면을 저장하지 못해 명령을 실행하지 않았습니다'); return }
+    if (webStale || nativeDirty) { try { await g.__aeReloadDoc?.() } catch {} ; webStale = false }
+    bypass = true
+    try { btn.click() } finally { bypass = false }
+    scheduleWebSave()
+  }
+  // a web dialog closing: save what it did
+  let hadDialog = false
+  new MutationObserver(() => {
+    const has = !!document.querySelector(DIALOGS)
+    if (hadDialog && !has) scheduleWebSave()
+    hadDialog = has
+  }).observe(document.documentElement, { childList: true, subtree: true })
   // the ribbon drives the screen: a mapped button's click goes to Swift and never reaches the hidden web editor
   window.addEventListener('click', (e) => {
     if (!opened || !(e.target instanceof Element) || !e.target.closest('.ribbon')) return
     const c = mapRibbon(e.target)
-    if (!c) return
+    if (!c) {
+      // a command only the web engine can do (AI, convert, edit text, forms, …): save the screen first, let the editor
+      // read that file, then run the click; the editor saves its change afterwards and the screen reads it again
+      const btn = e.target.closest<HTMLButtonElement>('.ribbon-body button')
+      if (btn && !btn.disabled && !bypass && !btn.closest('.ae-rb-quick')) { e.preventDefault(); e.stopImmediatePropagation(); void runWebCommand(btn) }
+      return
+    }
     e.preventDefault(); e.stopImmediatePropagation()
     try { handler()?.postMessage({ action: 'cmd', id, ...c }) } catch {}
   }, true)
@@ -161,9 +200,10 @@ export function installNativeHost() {
     // the app's 받아쓰기 (home.ts): the writing screen listens
     if (d?.type === 'ae-native-dictate') { try { handler()?.postMessage({ action: 'dictate', id }) } catch {} ; return }
     if (d?.type !== 'ae-native-pdf' || d.id !== id) return
-    if (d.action === 'state') { paintRibbon(d as unknown as RibbonState); return }
+    if (d.action === 'state') { nativeDirty = (d as { dirty?: boolean }).dirty === true; paintRibbon(d as unknown as RibbonState); return }
+    if (d.action === 'flushed') { flushWaiter?.((d as { ok?: boolean }).ok !== false); return }
     if (d.action === 'ai') g.__aeSetAiOpen?.(!g.__aeAiOpen?.())
-    if (d.action === 'saved' && Number(d.size) > 0) changedOnDevice(path, Number(d.size))
+    if (d.action === 'saved' && Number(d.size) > 0) { changedOnDevice(path, Number(d.size)); webStale = true }
     if (d.action === 'editor') {
       const q = new URLSearchParams(location.search); q.set('web', '1')
       location.replace(location.pathname + '?' + q.toString())
