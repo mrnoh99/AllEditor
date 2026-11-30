@@ -153,6 +153,8 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
     private var listening = false
     /// where 받아쓰기 and 글상자 put their text: the last place tapped with 글상자, else the middle of the page shown
     private var textPlace: (PDFPage, CGPoint)?
+    /// the form field the 양식 buttons last went to (shown highlighted)
+    var formFocus: PDFAnnotation?
     private let pdfView = PDFView()
     private let thumbs = PDFThumbnailView()
     private var thumbsWidth: NSLayoutConstraint?
@@ -515,6 +517,13 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
         case "addPage": addPageTapped()
         case "importPdf": importPdf()
         case "find": searchTapped()
+        case "outline": showOutline()
+        case "forms": showForms()
+        case "formNext": focusField(1)
+        case "formPrev": focusField(-1)
+        case "sign": signTapped()
+        case "organize": showOrganizer()
+        case "thumbs": thumbsTapped()
         case "zoom":
             pdfView.autoScales = false
             if ((m["by"] as? NSNumber)?.intValue ?? 1) > 0 { pdfView.zoomIn(nil) } else { pdfView.zoomOut(nil) }
@@ -675,6 +684,12 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
             UIAction(title: "다른 PDF 가져오기 (이 페이지 뒤)", image: UIImage(systemName: "doc.badge.arrow.up")) { [weak self] _ in self?.importPdf() },
             UIAction(title: "페이지 지우기", image: UIImage(systemName: "xmark.circle.fill"), attributes: .destructive) { [weak self] _ in self?.deletePage(page) },
         ])
+        let tools = UIMenu(title: "도구", options: .displayInline, children: [
+            UIAction(title: "목차", image: UIImage(systemName: "list.bullet.indent")) { [weak self] _ in self?.showOutline() },
+            UIAction(title: "양식 칸 채우기", image: UIImage(systemName: "list.bullet.rectangle")) { [weak self] _ in self?.showForms() },
+            UIAction(title: "서명", image: UIImage(systemName: "signature")) { [weak self] _ in self?.signTapped() },
+            UIAction(title: "페이지 순서 바꾸기", image: UIImage(systemName: "square.grid.3x3")) { [weak self] _ in self?.showOrganizer() },
+        ])
         let settings = UIMenu(title: "설정", options: .displayInline, children: [
             UIMenu(title: "스크롤 방향", subtitle: pdfView.displayDirection == .vertical ? "세로" : "가로", image: UIImage(systemName: "arrow.up.and.down.and.arrow.left.and.right"), children: [
                 UIAction(title: "세로", state: pdfView.displayDirection == .vertical ? .on : .off) { [weak self] _ in self?.setDirection(.vertical) },
@@ -691,7 +706,7 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
                 UIAction(title: "편집기에서 열기 (AI · 본문 글자 수정 · 양식 · 변환)", image: UIImage(systemName: "doc.text.magnifyingglass")) { [weak self] _ in self?.editorTapped() },
             ]),
         ])
-        return [pageItems, settings, document]
+        return [pageItems, tools, settings, document]
     }
 
     private func setDirection(_ d: PDFDisplayDirection) {
@@ -739,15 +754,17 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
         guard doc.pageCount > 1 else { return }
         let a = UIAlertController(title: "페이지를 지울까요?", message: "저장하면 파일에서도 지워집니다.", preferredStyle: .alert)
         a.addAction(UIAlertAction(title: "취소", style: .cancel))
-        a.addAction(UIAlertAction(title: "지우기", style: .destructive) { [weak self] _ in
-            guard let self else { return }
-            let id = ObjectIdentifier(page)
-            self.drawings[id] = nil; self.taken.remove(id); self.canvases[id] = nil
-            self.doc.removePage(at: self.doc.index(for: page))
-            self.markDirty()
-            self.pageChanged()
-        })
+        a.addAction(UIAlertAction(title: "지우기", style: .destructive) { [weak self] _ in self?.removePageNow(page) })
         present(a, animated: true)
+    }
+
+    func removePageNow(_ page: PDFPage) {
+        guard doc.pageCount > 1 else { return }
+        let id = ObjectIdentifier(page)
+        drawings[id] = nil; taken.remove(id); canvases[id] = nil
+        doc.removePage(at: doc.index(for: page))
+        markDirty()
+        pageChanged()
     }
 
     /// a turned page: its ink goes back onto the page as annotations first (the canvas follows the page unturned)
@@ -776,7 +793,10 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
 
     /// 🔖: a bookmark for the page on screen, and the document's outline (its top two levels) to go to
     private func bookmarkMenu() -> [UIMenuElement] {
-        var items: [UIMenuElement] = [UIAction(title: "이 페이지에 책갈피", image: UIImage(systemName: "bookmark.fill")) { [weak self] _ in self?.addBookmark() }]
+        var items: [UIMenuElement] = [
+            UIAction(title: "이 페이지에 책갈피", image: UIImage(systemName: "bookmark.fill")) { [weak self] _ in self?.addBookmark() },
+            UIAction(title: "목차 전체 보기 · 고치기", image: UIImage(systemName: "list.bullet.indent")) { [weak self] _ in self?.showOutline() },
+        ]
         guard let root = doc.outlineRoot, root.numberOfChildren > 0 else { return items }
         func entry(_ o: PDFOutline) -> UIMenuElement {
             let label = o.label ?? "—"
@@ -853,7 +873,10 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
 
     /// a tap on a highlight, underline, text box, note or shape: it can be taken off (Ink is in the canvas)
     @objc private func annotationHit(_ n: Notification) {
-        guard let a = n.userInfo?["PDFAnnotationHit"] as? PDFAnnotation, let page = a.page, a.type != "Link", a.type != "Widget" else { return }
+        guard let a = n.userInfo?["PDFAnnotationHit"] as? PDFAnnotation, let page = a.page else { return }
+        // a form field tapped on the page: its value is the page's now (checkboxes toggle, text is typed): the file needs a full save
+        if a.type == "Widget" { markDirty(); return }
+        guard a.type != "Link" else { return }
         let sheet = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
         sheet.addAction(UIAlertAction(title: "지우기", style: .destructive) { [weak self] _ in page.removeAnnotation(a); self?.markDirty() })
         sheet.addAction(UIAlertAction(title: "취소", style: .cancel))
@@ -1286,5 +1309,144 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
             }
             done(ok)
         }
+    }
+}
+
+// MARK: 목차 · 양식 · 서명 · 페이지 순서 (the panels are in AllEditorPdfPanels.swift)
+
+extension AEPdfNoteController {
+    private func presentPanel(_ vc: UIViewController) {
+        let nav = UINavigationController(rootViewController: vc)
+        nav.modalPresentationStyle = .formSheet
+        present(nav, animated: true)
+    }
+
+    private func currentIndex() -> Int { pdfView.currentPage.map { doc.index(for: $0) } ?? 0 }
+
+    // 목차: the whole outline, to go to, add to (the page on screen), rename and take out of
+    func showOutline() {
+        let o = AEOutlineController(doc: doc, currentPage: currentIndex())
+        o.onGo = { [weak self] node in self?.go(node) }
+        o.onChanged = { [weak self] in self?.markDirty() }
+        o.onAdd = { [weak self] title in self?.addOutline(title) }
+        presentPanel(o)
+    }
+
+    private func addOutline(_ title: String) {
+        guard let page = pdfView.currentPage else { return }
+        let root = doc.outlineRoot ?? PDFOutline()
+        if doc.outlineRoot == nil { doc.outlineRoot = root }
+        let o = PDFOutline()
+        o.label = title
+        o.destination = PDFDestination(page: page, at: CGPoint(x: 0, y: page.bounds(for: .mediaBox).maxY))
+        // in page order among the top-level entries
+        let idx = doc.index(for: page)
+        var at = root.numberOfChildren
+        for k in 0..<root.numberOfChildren {
+            guard let c = root.child(at: k) else { continue }
+            let p = c.destination?.page ?? (c.action as? PDFActionGoTo)?.destination.page
+            if let p, doc.index(for: p) > idx { at = k; break }
+        }
+        root.insertChild(o, at: at)
+        markDirty()
+    }
+
+    // 양식: the fields in a list to fill, and ◀ ▶ through them on the page
+    func showForms() {
+        let f = AEFormsController(doc: doc)
+        f.onGo = { [weak self] page, a in self?.goField(page, a) }
+        f.onChanged = { [weak self] in self?.markDirty(); self?.pdfView.setNeedsDisplay() }
+        presentPanel(f)
+    }
+
+    private func goField(_ page: PDFPage, _ a: PDFAnnotation) {
+        formFocus?.isHighlighted = false
+        formFocus = a
+        a.isHighlighted = true
+        pdfView.go(to: a.bounds.insetBy(dx: -40, dy: -60), on: page)
+        pdfView.setNeedsDisplay()
+    }
+
+    func focusField(_ dir: Int) {
+        guard let cur = pdfView.currentPage, doc.pageCount > 0 else { return }
+        var n = doc.index(for: cur)
+        var after: PDFAnnotation? = (formFocus?.page === cur) ? formFocus : nil
+        for _ in 0..<min(doc.pageCount, 300) {
+            guard let p = doc.page(at: n) else { break }
+            var list = AEFormsController.widgets(on: p)
+            if dir < 0 { list.reverse() }
+            if let a = after, let i = list.firstIndex(where: { $0 === a }) { list = Array(list.dropFirst(i + 1)) }
+            if let hit = list.first { goField(p, hit); return }
+            after = nil
+            n = (n + (dir < 0 ? -1 : 1) + doc.pageCount) % doc.pageCount
+        }
+        status.text = "양식 칸이 없습니다"
+    }
+
+    // 서명: written once and kept, put on the page shown as pen strokes (the lasso moves and resizes it)
+    func signTapped() {
+        guard let saved = AESignatureController.saved() else { newSignature(); return }
+        let s = UIAlertController(title: "서명", message: "손글씨 서명을 지금 보는 쪽에 넣습니다.", preferredStyle: .actionSheet)
+        s.addAction(UIAlertAction(title: "저장한 서명 넣기", style: .default) { [weak self] _ in self?.placeSignature(saved) })
+        s.addAction(UIAlertAction(title: "새 서명 쓰기", style: .default) { [weak self] _ in self?.newSignature() })
+        s.addAction(UIAlertAction(title: "취소", style: .cancel))
+        s.popoverPresentationController?.sourceView = pdfView
+        s.popoverPresentationController?.sourceRect = CGRect(x: pdfView.bounds.midX, y: pdfView.bounds.midY, width: 1, height: 1)
+        present(s, animated: true)
+    }
+
+    private func newSignature() {
+        let c = AESignatureController()
+        c.onUse = { [weak self] d in self?.placeSignature(d) }
+        presentPanel(c)
+    }
+
+    private func placeSignature(_ d: PKDrawing) {
+        guard let page = pdfView.currentPage, !d.strokes.isEmpty else { return }
+        let b = box(page)
+        let src = d.bounds
+        guard src.width > 1, src.height > 1 else { return }
+        let k = min(b.width * 0.3, 220) / src.width
+        // the middle of what is on screen, in the canvas' coordinates (the page's box, y down)
+        let mid = pdfView.convert(CGPoint(x: pdfView.bounds.midX, y: pdfView.bounds.midY), to: page)
+        let ox = (mid.x - b.minX) - src.width * k / 2, oy = (b.maxY - mid.y) - src.height * k / 2
+        var strokes: [PKStroke] = []
+        for s in d.strokes {
+            let pts = s.path.map { p -> PKStrokePoint in
+                let q = p.location.applying(s.transform)
+                return PKStrokePoint(location: CGPoint(x: ox + (q.x - src.minX) * k, y: oy + (q.y - src.minY) * k), timeOffset: p.timeOffset,
+                                     size: CGSize(width: max(1.2, p.size.width * k), height: max(1.2, p.size.height * k)),
+                                     opacity: p.opacity, force: p.force, azimuth: p.azimuth, altitude: p.altitude)
+            }
+            strokes.append(PKStroke(ink: s.ink, path: PKStrokePath(controlPoints: pts, creationDate: Date())))
+        }
+        let add = PKDrawing(strokes: strokes)
+        let id = ObjectIdentifier(page)
+        if let c = canvases[id] {
+            var cur = c.drawing
+            cur.append(add)
+            c.drawing = cur
+            inkDirty(c)
+        } else {
+            var cur = drawings[id] ?? takeInk(of: page)
+            cur.append(add)
+            drawings[id] = cur
+            inkChanged.insert(id)
+            markDirty(structural: false)
+        }
+        status.text = "서명을 넣었습니다 — 올가미로 옮기고 크기를 바꿀 수 있습니다"
+        reportState()
+    }
+
+    // 페이지 순서: the pages as pictures, dragged into order
+    func showOrganizer() {
+        flushCanvases()
+        let o = AEPageOrganizer(doc: doc, current: currentIndex())
+        o.onMoved = { [weak self] in self?.markDirty(); self?.pageChanged() }
+        o.onGo = { [weak self] page in self?.pdfView.go(to: page) }
+        o.onRotate = { [weak self] page, deg in self?.rotate(page, deg) }
+        o.onDuplicate = { [weak self] page in self?.duplicatePage(page) }
+        o.onRemove = { [weak self] page in self?.removePageNow(page) }
+        presentPanel(o)
     }
 }
