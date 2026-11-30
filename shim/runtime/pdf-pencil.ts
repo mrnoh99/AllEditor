@@ -648,6 +648,7 @@ window.addEventListener('click', (e) => {
   const b = (e.target as Element | null)?.closest?.<HTMLElement>('button.rb-big')
   const names = ['텍스트 넣기', 'Insert text']
   if (!b || !(names.includes((b.dataset.tip ?? '').trim()) || names.includes((b.textContent ?? '').trim()))) return
+  if ((window as any).__aeNativeHosted) return // the writing screen's 글상자 (native-host.ts) answers this button
   e.stopImmediatePropagation(); e.preventDefault()
   if (textMode) stopTextMode(); else startTextMode()
 }, true)
@@ -1189,6 +1190,8 @@ export function installPdfPencil() {
         const on = inkArmed() && hlOn && hlKind === m.dataset.aeMark
         if (m.classList.contains('active') !== on) m.classList.toggle('active', on)
       }
+      // hosted by the writing screen (native-host.ts): its tool, color and width are what the ribbon shows
+      try { g.__aeNativePaint?.() } catch {}
     }
     const er = document.createElement('button')
     er.id = 'ae-eraser'; er.type = 'button'; er.innerHTML = ERASER_SVG; er.hidden = true

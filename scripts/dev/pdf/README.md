@@ -22,4 +22,6 @@ A test that stops at "waiting for locator" usually met the editor's recovery pro
 | `t-warm.js` | (uses `bigw/PDF/큰자료.pdf`) | xref read ahead; first save is an append with ~0 ms index read |
 | `t-npages.js` | (uses `bigw`) | native pages messages with a stub `webkit.messageHandlers.aePages`: coordinates, embed/none, stage 3 skip, pinch messages |
 
+| `t-native-ribbon.js` | `<folder> 작은.pdf` | §9 stage 1: ribbon visible over the native screen, mapped ribbon buttons → `cmd` messages, screen state painted on the ribbon |
+
 Full regression of the whole app: `node scripts/dev/check-all.js` (37 scenarios).

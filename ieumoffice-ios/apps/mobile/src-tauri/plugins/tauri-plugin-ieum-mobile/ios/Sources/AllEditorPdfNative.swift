@@ -74,6 +74,10 @@ final class AENativePdfHandler: NSObject, WKScriptMessageHandler {
             vc.closeHosted()
         case "dictate":
             vc.toggleListening()
+        case "ribbon":
+            vc.setRibbonHosted((m["on"] as? Bool) ?? true)
+        case "cmd":
+            vc.ribbon((m["cmd"] as? String) ?? "", m)
         default: break
         }
     }
@@ -152,6 +156,11 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
     private var thumbsWidth: NSLayoutConstraint?
     private let top = UIView()
     private let toolRow = UIStackView()
+    /// the second bar (tools, colors, widths) and the ✨ button: hidden while the 이음오피스 ribbon above drives the screen
+    private let toolsBar = UIView()
+    private var toolsHeight: NSLayoutConstraint?
+    private var aiButton: UIButton?
+    private(set) var ribbonHosted = false
     private let optionRow = UIStackView()
     private let status = UILabel()
     private let titleButton = UIButton(configuration: .plain())
@@ -252,9 +261,10 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
         view.addSubview(top)
         let nav = UIView()
         nav.translatesAutoresizingMaskIntoConstraints = false
-        let tools = UIView()
+        let tools = toolsBar
         tools.translatesAutoresizingMaskIntoConstraints = false
         tools.backgroundColor = UIColor(white: 0.2, alpha: 1)
+        toolsHeight = tools.heightAnchor.constraint(equalToConstant: 54)
         top.addSubview(nav); top.addSubview(tools)
         NSLayoutConstraint.activate([
             top.topAnchor.constraint(equalTo: view.topAnchor),
@@ -267,7 +277,7 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
             tools.topAnchor.constraint(equalTo: nav.bottomAnchor),
             tools.leadingAnchor.constraint(equalTo: top.leadingAnchor),
             tools.trailingAnchor.constraint(equalTo: top.trailingAnchor),
-            tools.heightAnchor.constraint(equalToConstant: 54),
+            toolsHeight!,
             tools.bottomAnchor.constraint(equalTo: top.bottomAnchor),
         ])
         // left: back, pages, share · middle: the title (its menu) · right: undo, redo, add page, writing off, more
@@ -278,6 +288,7 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
             icon("square.and.arrow.up", "공유", #selector(shareTapped)),
             icon("sparkles", "AI", #selector(aiTapped)),
         ])
+        aiButton = left.arrangedSubviews.last as? UIButton
         let write = icon("pencil.slash", "쓰기 끄기", #selector(writeTapped))
         writeButton = write
         let more = icon("ellipsis", "더 보기", #selector(noop))
@@ -408,6 +419,94 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
         }
     }
 
+    // MARK: the 이음오피스 ribbon drives this screen (HANDOFF-PDF §9; its buttons are mapped in shim/runtime/native-host.ts)
+
+    /// the ribbon is shown above this screen: its tools replace the second bar here, its AI buttons the ✨
+    func setRibbonHosted(_ on: Bool) {
+        ribbonHosted = on
+        toolsHeight?.constant = on ? 0 : 54
+        toolsBar.isHidden = on
+        aiButton?.isHidden = on
+        view.layoutIfNeeded()
+        reportState()
+    }
+
+    private func toolName() -> String {
+        switch tool {
+        case .pen: return "pen"
+        case .eraser: return "eraser"
+        case .marker: return "marker"
+        case .lasso: return "lasso"
+        case .select: return "select"
+        case .text: return "text"
+        }
+    }
+
+    /// what the ribbon shows as pressed: the tool, its color and width, the page, undo/redo, unsaved
+    func reportState() {
+        guard embedded, ribbonHosted else { return }
+        let col = tool == .marker ? markerColor : penColor
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        col.getRed(&r, green: &g, blue: &b, alpha: &a)
+        let page = pdfView.currentPage.map { doc.index(for: $0) + 1 } ?? 1
+        let um = activeCanvas()?.undoManager
+        // the ribbon's widths are the pen's 1 · 2 · 4; the highlighter's 8 · 14 · 22 are told as the same three steps
+        let width: Double = tool == .marker ? (markerWidth <= 8 ? 1 : markerWidth <= 14 ? 2 : 4) : Double(penWidth)
+        AEPdfNative.post(["type": "ae-native-pdf", "action": "state", "id": hostId, "tool": toolName(), "writing": writing,
+                          "color": [Double(r), Double(g), Double(b)], "width": width,
+                          "page": page, "pages": doc.pageCount, "canUndo": um?.canUndo ?? false, "canRedo": um?.canRedo ?? false, "dirty": dirty])
+    }
+
+    /// a ribbon button pressed in the tab: {cmd:'tool'|'text'|'stop'|'color'|'width'|'mark'|'save'|'undo'|'redo', …}
+    func ribbon(_ cmd: String, _ m: [String: Any]) {
+        switch cmd {
+        case "tool":
+            switch m["tool"] as? String {
+            case "pen": choose(.pen)
+            case "marker": choose(.marker)
+            case "eraser": choose(.eraser)
+            case "lasso": choose(.lasso)
+            case "select": choose(.select)
+            case "text": choose(.text)
+            default: break
+            }
+        case "text": choose(.text)
+        case "stop": writeTapped()
+        case "color":
+            guard let v = (m["rgb"] as? [NSNumber])?.map({ $0.doubleValue }), v.count == 3 else { break }
+            let k: Double = v.contains(where: { $0 > 1 }) ? 255 : 1
+            let c = UIColor(red: CGFloat(v[0] / k), green: CGFloat(v[1] / k), blue: CGFloat(v[2] / k), alpha: 1)
+            if tool == .marker { markerColor = c } else {
+                penColor = c
+                // as in GoodNotes: a color picked while another tool is out means "write with it"
+                if tool == .eraser || tool == .lasso || tool == .select { tool = .pen }
+            }
+            writing = true
+            applyTool()
+        case "width":
+            guard let w = (m["w"] as? NSNumber)?.doubleValue else { break }
+            if tool == .marker { markerWidth = w <= 1 ? 8 : w <= 2 ? 14 : 22 } else { penWidth = CGFloat(w); if tool != .pen { tool = .pen } }
+            writing = true
+            applyTool()
+        case "mark":
+            // with text selected the markup goes on it; with none the highlighter is a pen, the others ask for a selection
+            let kind = (m["kind"] as? String) ?? "highlight"
+            let hasSelection = pdfView.currentSelection.map { !($0.string ?? "").isEmpty } ?? false
+            let red = UIColor(red: 0.86, green: 0.22, blue: 0.18, alpha: 1)
+            switch kind {
+            case "underline": if hasSelection { markSelection(.underline, UIColor(red: 0.16, green: 0.42, blue: 1, alpha: 1)) } else { choose(.select) }
+            case "squiggly": if hasSelection { markSelection(.squiggly, red) } else { choose(.select) }
+            case "strikeout": if hasSelection { markSelection(.strikeOut, red) } else { choose(.select) }
+            default: if hasSelection { markSelection(.highlight, UIColor(red: 1, green: 0.85, blue: 0.2, alpha: 0.5)) } else { choose(.marker) }
+            }
+        case "save": save { _ in }
+        case "undo": undoTapped()
+        case "redo": redoTapped()
+        default: break
+        }
+        reportState()
+    }
+
     private func choose(_ t: Tool) {
         tool = t
         if !writing { writeTapped() }
@@ -439,6 +538,7 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
         }
         writeButton?.configuration?.baseForegroundColor = writing ? UIColor.systemBlue : UIColor.systemRed
         buildOptions()
+        reportState()
     }
 
     @objc private func noop() {}
@@ -447,6 +547,7 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
         guard let page = pdfView.currentPage else { return }
         let i = doc.index(for: page)
         titleButton.configuration?.subtitle = "\(i + 1) / \(doc.pageCount)"
+        reportState()
     }
 
     @objc private func writeTapped() {
@@ -462,8 +563,8 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
         UIView.animate(withDuration: 0.2, animations: { self.view.layoutIfNeeded() }) { _ in if !open { self.thumbs.isHidden = true } }
     }
 
-    @objc private func undoTapped() { activeCanvas()?.undoManager?.undo() }
-    @objc private func redoTapped() { activeCanvas()?.undoManager?.redo() }
+    @objc private func undoTapped() { activeCanvas()?.undoManager?.undo(); reportState() }
+    @objc private func redoTapped() { activeCanvas()?.undoManager?.redo(); reportState() }
 
     private func activeCanvas() -> PKCanvasView? {
         guard let page = pdfView.currentPage else { return canvases.values.first }
@@ -901,7 +1002,7 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
         c.setNeedsDisplay()
     }
 
-    func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) { inkDirty(canvasView) }
+    func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) { inkDirty(canvasView); reportState() }
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
         // a change by the user (a stroke, undo, erase, lasso); setting the page's ink at first is not one
         if canvasView.window != nil, settled.contains(ObjectIdentifier(canvasView)) { inkDirty(canvasView) }
@@ -912,6 +1013,7 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
     private func markDirty(structural s: Bool = true) {
         if s { structural = true }
         if !dirty { dirty = true; status.text = "저장 안 됨" }
+        reportState()
     }
 
     private func inkDirty(_ canvas: PKCanvasView) {
@@ -1043,6 +1145,7 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
                 self.dirty = false
                 self.inkChanged.removeAll()
                 self.status.text = "저장됨"
+                self.reportState()
                 AEPdfNative.note("필기 화면 저장 (덧붙이기): \(pages.count)쪽, \(Int((CACurrentMediaTime() - t0) * 1000)) ms")
                 self.tell("saved")
                 done(true)
@@ -1077,7 +1180,7 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
             // the strokes stay the canvases' (drawn once, still erasable): out of the pages again
             for (page, a) in added { page.removeAnnotation(a) }
             view.isUserInteractionEnabled = true
-            if ok { dirty = false; structural = false; inkChanged.removeAll(); status.text = "저장됨"; tell("saved") } else { status.text = "저장 실패" }
+            if ok { dirty = false; structural = false; inkChanged.removeAll(); status.text = "저장됨"; tell("saved"); reportState() } else { status.text = "저장 실패" }
             AEPdfNative.note("필기 화면 저장: \(added.count)획, 쓰기 \(Int((tw - t0) * 1000)) ms · 바꾸기 \(Int((CACurrentMediaTime() - tw) * 1000)) ms")
             if !ok {
                 let alert = UIAlertController(title: "저장하지 못했습니다", message: "다시 시도하거나 편집기에서 저장해 보세요.", preferredStyle: .alert)

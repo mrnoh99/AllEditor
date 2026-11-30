@@ -10,11 +10,62 @@ import { isPhone } from './phone'
 
 const g = window as any
 const handler = () => g.webkit?.messageHandlers?.aeNativePdf as { postMessage: (m: unknown) => void } | undefined
+// The ribbon stays (HANDOFF-PDF §9): the screen sits under it and the ribbon's buttons drive the screen (mapRibbon);
+// only the editor's pages are hidden. The pen's widths/colors strip is always shown (it follows the screen's tool),
+// the ▾ carets belong to the hidden web pen.
 const CSS = `
-html.ae-native-host .app > :not(.app-main), html.ae-native-host .app-content { display: none !important }
-html.ae-native-host .app-main { height: 100vh !important; max-height: 100vh !important }
+html.ae-native-host .app > :not(.app-main):not(.ribbon), html.ae-native-host .app-content { display: none !important }
+html.ae-native-host .app { height: 100vh !important; max-height: 100vh !important }
+html.ae-native-host .app-main { flex: 1 1 0 !important; height: auto !important; min-height: 0 !important; max-height: none !important }
 html.ae-native-host .ai-dock { height: 100% !important }
+html.ae-native-host .ae-rb-quick { display: flex !important }
+html.ae-native-host .ae-rb-caret { display: none !important }
 `
+
+/** a ribbon button the writing screen answers (null: the web editor runs it). Buttons are told apart by the classes
+ *  pdf-pencil.ts gives its own, the editor's stable classes, and `data-ae-cmd` (build-web.mjs pairs). */
+export type RibbonCmd = { cmd: string; [k: string]: unknown }
+export function mapRibbon(target: Element): RibbonCmd | null {
+  const q = (sel: string) => target.closest<HTMLElement>(sel)
+  if (q('.ae-rb-caret')) return null
+  if (q('.ae-rb-pen')) return { cmd: 'tool', tool: 'pen' }
+  if (q('.ae-rb-eraser')) return { cmd: 'tool', tool: 'eraser' }
+  if (q('.ae-rb-lasso')) return { cmd: 'tool', tool: 'lasso' }
+  if (q('.ae-rb-stop')) return { cmd: 'stop' }
+  const w = q('.ae-q-width'); if (w) return { cmd: 'width', w: Number(w.dataset.w) }
+  const c = q('.ae-q-color'); if (c) return { cmd: 'color', rgb: String(c.dataset.rgb ?? '').split(',').map(Number) }
+  if (q('.rb-highlight-main')) return { cmd: 'mark', kind: 'highlight' }
+  const mk = q('[data-ae-mark]'); if (mk) return { cmd: 'mark', kind: mk.dataset.aeMark }
+  if (q('[data-ae-cmd]')) return { cmd: String(q('[data-ae-cmd]')!.dataset.aeCmd) }
+  // the quick-access row: 저장, 실행 취소, 다시 실행 (the editor's own order)
+  const qa = q('.ribbon-tabs > .qa-btn')
+  if (qa) {
+    const i = [...document.querySelectorAll('.ribbon-tabs > .qa-btn')].indexOf(qa)
+    return i === 0 ? { cmd: 'save' } : i === 1 ? { cmd: 'undo' } : i === 2 ? { cmd: 'redo' } : null
+  }
+  return null
+}
+
+/** the screen's state, as the ribbon shows it (message action:'state' from Swift) */
+export interface RibbonState { tool?: string; writing?: boolean; color?: number[]; width?: number; page?: number; pages?: number; canUndo?: boolean; canRedo?: boolean; dirty?: boolean }
+function paintRibbon(s: RibbonState) {
+  const on = (sel: string, v: boolean) => document.querySelectorAll(sel).forEach((e) => e.classList.toggle('active', v))
+  const w = s.writing !== false
+  on('.ae-rb-pen', w && s.tool === 'pen'); on('.ae-rb-eraser', w && s.tool === 'eraser'); on('.ae-rb-lasso', w && s.tool === 'lasso')
+  on('.rb-highlight-main', w && s.tool === 'marker'); on('.ae-rb-stop', !w)
+  on('[data-ae-cmd="text"]', w && s.tool === 'text')
+  on('[data-ae-mark]', false)
+  const pen = s.tool === 'pen' || s.tool === 'marker'
+  document.querySelectorAll<HTMLElement>('.ae-q-width').forEach((e) => e.classList.toggle('active', pen && Math.abs(Number(e.dataset.w) - Number(s.width)) < 0.01))
+  const col = (s.color ?? []).map((v) => Math.round(v * 255))
+  document.querySelectorAll<HTMLElement>('.ae-q-color').forEach((e) => {
+    const rgb = String(e.dataset.rgb ?? '').split(',').map(Number).map((v) => Math.round((v <= 1 ? v * 255 : v)))
+    e.classList.toggle('active', pen && rgb.length === 3 && col.length === 3 && rgb.every((v, i) => Math.abs(v - col[i]) <= 14))
+  })
+  g.__aeNativeState = s
+}
+/** pdf-pencil.ts placeRibbon repaints the ribbon from the web pen's state; the screen's state wins afterwards */
+g.__aeNativePaint = () => { if (g.__aeNativeState) paintRibbon(g.__aeNativeState as RibbonState) }
 
 function wanted(path: string): boolean {
   try {
@@ -40,18 +91,21 @@ function frameOffset(): [number, number] {
   return [x, y]
 }
 
+g.__aeMapRibbon = mapRibbon // (tests, console)
 export function installNativeHost() {
   const path = String(g.__aeDocPath?.() ?? new URLSearchParams(location.search).get('open') ?? '')
   if (!path || !wanted(path)) return
   const st = document.createElement('style'); st.textContent = CSS; (document.head ?? document.documentElement).append(st)
   document.documentElement.classList.add('ae-native-host')
+  g.__aeNativeHosted = true
   const id = path
   const ref = deviceRef(path)
   const title = path.split('/').pop() ?? ''
   let opened = false, last = ''
   void openNativePdf(ref.rel, title, ref.dir, id).then((ok) => {
-    if (!ok) { document.documentElement.classList.remove('ae-native-host'); note('필기 화면을 열지 못해 편집기로 엽니다'); return }
+    if (!ok) { g.__aeNativeHosted = false; document.documentElement.classList.remove('ae-native-host'); note('필기 화면을 열지 못해 편집기로 엽니다'); return }
     opened = true
+    try { handler()?.postMessage({ action: 'ribbon', id, on: true }) } catch {}
   })
   const place = () => {
     const h = handler()
@@ -68,15 +122,26 @@ export function installNativeHost() {
       const sig = JSON.stringify(msg)
       if (sig !== last) { last = sig; try { h.postMessage(msg) } catch {} }
     }
+    // the quick-access 저장 / 취소 / 다시 실행 are disabled while the (hidden) web document is unchanged: the screen decides
+    document.querySelectorAll<HTMLButtonElement>('.ribbon-tabs > .qa-btn:nth-child(-n+3)').forEach((b) => { if (b.disabled) b.disabled = false })
     requestAnimationFrame(place)
   }
   requestAnimationFrame(place)
+  // the ribbon drives the screen: a mapped button's click goes to Swift and never reaches the hidden web editor
+  window.addEventListener('click', (e) => {
+    if (!opened || !(e.target instanceof Element) || !e.target.closest('.ribbon')) return
+    const c = mapRibbon(e.target)
+    if (!c) return
+    e.preventDefault(); e.stopImmediatePropagation()
+    try { handler()?.postMessage({ action: 'cmd', id, ...c }) } catch {}
+  }, true)
   addEventListener('pagehide', () => { try { handler()?.postMessage({ action: 'close', id }) } catch {} })
   addEventListener('message', (e) => {
     const d = e.data as { type?: string; action?: string; id?: string; size?: number } | null
     // the app's 받아쓰기 (home.ts): the writing screen listens
     if (d?.type === 'ae-native-dictate') { try { handler()?.postMessage({ action: 'dictate', id }) } catch {} ; return }
     if (d?.type !== 'ae-native-pdf' || d.id !== id) return
+    if (d.action === 'state') { paintRibbon(d as unknown as RibbonState); return }
     if (d.action === 'ai') g.__aeSetAiOpen?.(!g.__aeAiOpen?.())
     if (d.action === 'saved' && Number(d.size) > 0) changedOnDevice(path, Number(d.size))
     if (d.action === 'editor') {

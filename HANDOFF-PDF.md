@@ -382,6 +382,29 @@ a MutationObserver on `[role=dialog], .modal, .popover` in the frame).
 - A web edit and native ink at the same time is not allowed: while a web command's dialog is open the native view is
   hidden (9.3), so the user cannot write in between.
 
+### 9.0 STATUS (2026-11-30, session after the 11-30 hand-off)
+- **Stage 1 written and mock-verified; Swift unverified until CI/device.**
+  - `native-host.ts`: the ribbon stays (CSS keeps `.ribbon`, hides only `.app-content`); `.app-main` is `flex:1` so the screen's
+    rect starts under the ribbon (test: rect.top = `.app-main` top); the pen's widths/colors strip is always shown, the ▾ carets
+    hidden; `{action:'ribbon', on:true}` sent once the screen opened; `mapRibbon()` maps a click to a command, a capture listener
+    on **window** (pdf-pencil.ts's own window-capture 텍스트 넣기 handler stands down while `__aeNativeHosted`) posts
+    `{action:'cmd', id, cmd, …}` and stops the click; `{type:'ae-native-pdf', action:'state', …}` from Swift is painted on the
+    ribbon (`paintRibbon`; pdf-pencil.ts `placeRibbon` calls `__aeNativePaint` last so the screen's state wins).
+  - Mapped: 펜 / 지우개 / 올가미 / 쓰기 끄기 (`.ae-rb-*`), pen widths + colors (`.ae-q-width` `.ae-q-color`), 형광펜
+    (`.rb-highlight-main`) and 밑줄 · 물결 · 취소선 (`data-ae-mark`), 텍스트 넣기 (`data-ae-cmd="text"`, build-web.mjs pair),
+    quick-access 저장 · 실행 취소 · 다시 실행 (`.ribbon-tabs > .qa-btn` #0–2; they are `disabled` while the hidden web document
+    is unchanged, so the rAF loop enables them).
+  - Swift (`AllEditorPdfNative.swift`): `AENativePdfHandler` cases `ribbon` → `setRibbonHosted` (second bar and ✨ hidden,
+    `toolsHeight` 0) and `cmd` → `ribbon(cmd, m)` (tool / text / stop / color / width / mark / save / undo / redo);
+    `reportState()` posts tool, writing, color, width (1·2·4), page, canUndo/canRedo, dirty after tool changes, page changes,
+    strokes, undo/redo and saves. Marks: with text selected they mark it, else the highlighter becomes the pen and the others
+    switch to 글자 선택.
+  - Test: `scripts/dev/pdf/t-native-ribbon.js` (24 checks, all pass); `t-native-host.js` updated (ribbon visible);
+    `check-all.js` 36/37 here — the one miss ("라이선스 전문 보기", 404) is the rhwp license text that only exists after
+    `npm run studio -w @genoffice/hwp` built the studio in `.upstream-ieum` (environment, not this change).
+- **Not done:** stage 2 (page / view tabs), stage 3 (web commands: flush → replay → reload), the ribbon ▾ menus (pen color list,
+  eraser size) are web-only and hidden while hosted.
+
 ### 9.5 Stages and checks
 1. Ribbon visible + bars slimmed + stage-1 commands + state echo. Test: extend `scripts/dev/pdf/t-native-host.js`
    (stub handler logs `cmd` messages; click 펜/형광펜/지우개/저장 → expected `cmd`; rect top = ribbon bottom; fold the

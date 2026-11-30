@@ -302,6 +302,9 @@ const SOURCE_EDITS = {
   ],
   // the same "폭 맞춤" button in PDF (its own chooseFit('width')) and PowerPoint (fit the slide, zoomToFit)
   'apps/pdf/src/renderer/App.tsx': [
+    // [AllEditor] the ribbon's 텍스트 넣기 is told to the writing screen (shim/runtime/native-host.ts mapRibbon, HANDOFF-PDF §9)
+    ["      data-tip={t('insertTextHint')}\n      onClick={() => {\n        if (pendingTextInsert) {\n",
+     "      data-tip={t('insertTextHint')}\n      data-ae-cmd=\"text\"\n      onClick={() => {\n        if (pendingTextInsert) {\n"],
     ["    if (!doc || sizes.length !== doc.numPages) return\n    startOcrPass()\n",
      "    if (!doc || sizes.length !== doc.numPages) return\n    // [AllEditor] the app has no OCR engine: the pass read every page's text (with a 200 MB scan, the whole file) and\n    // drew a page, to learn that\n    if ((globalThis as any).__aeNoOcr) return\n    startOcrPass()\n"],
     ["            : await buildHeadingOutline(loaded, stale).catch(() => null)\n",
