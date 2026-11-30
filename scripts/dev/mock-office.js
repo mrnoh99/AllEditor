@@ -14,10 +14,21 @@ http.createServer((req, res) => {
   if (p === '/__ae/AEFiles/pageImage') {
     const base = u.searchParams.get('dir') === 'support' ? SUP : DOCS, f = path.join(base, u.searchParams.get('path') ?? '')
     const n = Number(u.searchParams.get('page') ?? 0) + 1, w = Math.round(Number(u.searchParams.get('width') ?? 800))
-    log.push('AEFiles.pageImage ' + n)
-    require('child_process').execFile('pdftoppm', ['-f', String(n), '-l', String(n), '-scale-to-x', String(w), '-scale-to-y', '-1', '-jpeg', '-singlefile', f], { encoding: 'buffer', maxBuffer: 64 << 20 }, (err, out) => {
+    const crop = (u.searchParams.get('crop') ?? '').split(',').map(Number)
+    log.push('AEFiles.pageImage ' + n + (crop.length === 4 ? ' crop' : ''))
+    const send = (args) => require('child_process').execFile('pdftoppm', args, { encoding: 'buffer', maxBuffer: 64 << 20 }, (err, out) => {
       if (err || !out.length) { res.writeHead(404); res.end(); return }
       res.writeHead(200, { 'content-type': 'image/jpeg', 'access-control-allow-origin': '*' }); res.end(out)
+    })
+    if (crop.length !== 4 || crop.some((v) => !Number.isFinite(v))) { send(['-f', String(n), '-l', String(n), '-scale-to-x', String(w), '-scale-to-y', '-1', '-jpeg', '-singlefile', f]); return }
+    // a part of the page: the whole page scaled so the part is w wide, then cut out (the page's size from pdfinfo)
+    require('child_process').execFile('pdfinfo', ['-f', String(n), '-l', String(n), f], (err, info) => {
+      const m = /Page\s+\d+\s+size:\s+([\d.]+) x ([\d.]+)/.exec(String(info ?? '')), rot = /Page\s+\d+\s+rot:\s+(\d+)/.exec(String(info ?? ''))
+      if (err || !m) { res.writeHead(404); res.end(); return }
+      let [pw, ph] = [Number(m[1]), Number(m[2])]
+      if (rot && Number(rot[1]) % 180) [pw, ph] = [ph, pw]
+      const fullW = Math.round(w / crop[2]), fullH = Math.round(fullW * ph / pw)
+      send(['-f', String(n), '-l', String(n), '-scale-to-x', String(fullW), '-scale-to-y', String(fullH), '-x', String(Math.round(crop[0] * fullW)), '-y', String(Math.round(crop[1] * fullH)), '-W', String(w), '-H', String(Math.round(crop[3] * fullH)), '-jpeg', '-singlefile', f])
     })
     return
   }
