@@ -14,6 +14,7 @@ import { note } from './diag'
 const LASSO_SVG = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="3 2.4"><path d="M12 4c5 0 9 2.4 9 5.5S17 15 12 15 3 12.6 3 9.5 7 4 12 4z"/><path stroke-dasharray="none" d="M7 14.5c-1.5 1-2 2.6-1 3.8s3 .8 3-1"/></svg>'
 const HL_PEN_SVG = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/></svg>'
 const UL_SVG = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4v6a6 6 0 0 0 12 0V4"/><path d="M4 20h16"/></svg>'
+const SHAPES_SVG = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="3" y="3" width="9" height="9" rx="1"/><circle cx="16.5" cy="16.5" r="4.5"/><path d="m15 3 6 8h-6" /></svg>'
 const STOP_SVG = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="m8.5 8.5 7 7M15.5 8.5l-7 7"/></svg>'
 const ZOOM_SVG = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="13" height="9" rx="1.5"/><path d="M6 10c1-2 2-2 3 0s2 2 3 0"/><circle cx="17" cy="17" r="3.5"/><path d="m19.5 19.5 2 2M17 15.5v3M15.5 17h3"/></svg>'
 const ADD_SVG = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg>'
@@ -85,7 +86,14 @@ html:not([data-device='phone']) #ae-pen,html:not([data-device='phone']) #ae-hl,h
 .ae-palette .dot{width:22px;height:22px;border-radius:11px;border:1px solid rgba(0,0,0,.15)}
 .ae-palette .sep{width:1px;height:28px;background:rgba(128,128,128,.3)}
 .ae-pen-layer{position:fixed;left:0;top:0;width:100vw;height:100vh;z-index:1300;pointer-events:none}
-.ae-rb-more{display:contents}
+.ae-rb-more,.ae-rb-pre{display:contents}
+.ae-rb-quick{display:none;align-items:center;gap:4px;padding:0 6px;margin:0 2px;border-left:1px solid rgba(128,128,128,.25);border-right:1px solid rgba(128,128,128,.25)}
+.ae-rb-quick.on{display:flex}
+.ae-rb-quick button{width:30px;height:30px;border-radius:8px;border:1px solid transparent;background:none;padding:0;display:flex;align-items:center;justify-content:center}
+.ae-rb-quick button.active{border-color:rgba(10,132,255,.6);background:rgba(10,132,255,.12)}
+.ae-q-width i{display:block;width:18px;border-radius:3px;background:currentColor}
+.ae-q-color i{display:block;width:20px;height:20px;border-radius:10px;border:1px solid rgba(0,0,0,.15)}
+.ae-q-sep{width:1px;height:24px;background:rgba(128,128,128,.3);margin:0 2px}
 html.ae-reading .ae-rb-stop{color:#ff3b30}
 .ae-zoom-box{position:fixed;z-index:1320;border:2px solid #0a84ff;border-radius:4px;background:rgba(10,132,255,.05);touch-action:none;cursor:move}
 .ae-zoom-panel{position:fixed;left:0;right:0;bottom:0;z-index:1500;height:min(40vh,360px);display:flex;flex-direction:column;
@@ -801,40 +809,84 @@ export function installPdfPencil() {
         item(ko ? '아래 가져오기 (PDF 파일)' : 'Import below (PDF file)', lead('⇣'), false, () => { flushInk(); void g.__aeImportPdf?.('below') }),
       )
     })
+    // the pen's widths and colors in the ribbon itself while the pen is out (GoodNotes' strip), no menu to open
+    const quickBar = () => {
+      const q = document.createElement('span'); q.className = 'ae-rb-quick'
+      for (const [w, ko, en] of WIDTHS) {
+        const x = document.createElement('button'); x.type = 'button'; x.className = 'ae-q-width'; x.dataset.w = String(w)
+        x.title = KO() ? ko : en; x.setAttribute('aria-label', x.title)
+        x.innerHTML = `<i style="height:${Math.max(2, w * 2)}px"></i>`
+        x.addEventListener('mousedown', (e) => e.preventDefault())
+        x.onclick = () => { g.__aePenWidth = w; try { localStorage.setItem('alleditor.penWidth', String(w)) } catch {} ; toPen(); placeRibbon() }
+        q.append(x)
+      }
+      const sep = document.createElement('span'); sep.className = 'ae-q-sep'; q.append(sep)
+      for (const c of (g.__aeDrawColors ?? []) as Array<{ name: string; rgb: [number, number, number] }>) {
+        const x = document.createElement('button'); x.type = 'button'; x.className = 'ae-q-color'; x.dataset.rgb = c.rgb.join(',')
+        const nm = NAMES[c.name] ?? [c.name, c.name]
+        x.title = KO() ? nm[0] : nm[1]; x.setAttribute('aria-label', x.title)
+        x.innerHTML = `<i style="background:${css(c.rgb)}"></i>`
+        x.addEventListener('mousedown', (e) => e.preventDefault())
+        x.onclick = () => { g.__aeSetDrawColor?.(c.rgb); toPen() }
+        q.append(x)
+      }
+      return q
+    }
+    const shapesMenu = (anchor: HTMLElement) => showPop(anchor, (p) => {
+      const ko = KO()
+      for (const [k, e, glyph] of [['사각형', 'Rectangle', '▭'], ['타원', 'Ellipse', '◯'], ['화살표', 'Arrow', '↗'], ['다각형', 'Polygon', '⬠']] as const) {
+        p.append(item(ko ? k : e, `<span class="ae-pop-line" style="justify-content:center">${glyph}</span>`, false, () => {
+          flushInk(); setReadMode(false); if (eraserOn) setEraser(false); if (lassoOn) setLasso(false); if (hlOn) setHighlighter(false)
+          void clickEngine([k, e])
+        }))
+      }
+    })
+    // the order of GoodNotes: 펜 (with its widths and colors) · 지우개 · 형광펜 · 도형 · 올가미 · 확대 쓰기 · 쓰기 끄기 · 추가
     const placeRibbon = () => {
       for (const wrap of document.querySelectorAll<HTMLElement>('.rb-highlight-drop-wrap')) {
-        let penWrap = wrap.nextElementSibling as HTMLElement | null
-        if (!penWrap?.classList.contains('ae-rb-pen-wrap')) {
+        let pre = wrap.previousElementSibling as HTMLElement | null
+        if (!pre?.classList.contains('ae-rb-pre')) {
+          pre = document.createElement('span'); pre.className = 'ae-rb-pre'
           const main = ribbonButton('ae-rb-pen', PEN_SVG, '펜', 'Pen', penClick)
           main.querySelector('.rb-big-icon')!.innerHTML = `<span class="rb-big-icon-colored">${PEN_SVG}<span class="rb-color-bar"></span></span>`
-          penWrap = split('ae-rb-pen-wrap', main, ['펜 색·굵기', 'Pen color and width'], penMenu)
-          wrap.after(penWrap)
+          pre.append(
+            split('ae-rb-pen-wrap', main, ['펜 색·굵기', 'Pen color and width'], penMenu),
+            quickBar(),
+            split('ae-rb-eraser-wrap', ribbonButton('ae-rb-eraser', ERASER_SVG, '지우개', 'Eraser', () => setEraser(!eraserOn)), ['지우개 크기', 'Eraser size'], eraserMenu),
+          )
+          wrap.before(pre)
         }
-        let eraWrap = penWrap.nextElementSibling as HTMLElement | null
-        if (!eraWrap?.classList.contains('ae-rb-eraser-wrap')) {
-          eraWrap = split('ae-rb-eraser-wrap', ribbonButton('ae-rb-eraser', ERASER_SVG, '지우개', 'Eraser', () => setEraser(!eraserOn)), ['지우개 크기', 'Eraser size'], eraserMenu)
-          penWrap.after(eraWrap)
-        }
-        // 올가미 · 확대 쓰기 · 쓰기 끄기 · 추가 ▾, after 지우개
-        let more = eraWrap.nextElementSibling as HTMLElement | null
+        let more = wrap.nextElementSibling as HTMLElement | null
         if (!more?.classList.contains('ae-rb-more')) {
           more = document.createElement('span'); more.className = 'ae-rb-more'
           lassoButton = ribbonButton('ae-rb-lasso', LASSO_SVG, '올가미', 'Lasso', () => { setReadMode(false); setLasso(!lassoOn) })
-          more.append(lassoButton,
+          const m = more
+          m.append(
+            ribbonButton('ae-rb-shapes', SHAPES_SVG, '도형', 'Shapes', () => shapesMenu(m.querySelector('.ae-rb-shapes') as HTMLElement)),
+            lassoButton,
             ribbonButton('ae-rb-zoom', ZOOM_SVG, '확대 쓰기', 'Zoom writing', () => toggleZoom()),
             ribbonButton('ae-rb-stop', STOP_SVG, '쓰기 끄기', 'Stop writing', () => setReadMode(!readMode)),
-            ribbonButton('ae-rb-add', ADD_SVG, '추가', 'Add', () => addMenu(more!.querySelector('.ae-rb-add') as HTMLElement)))
-          eraWrap.after(more)
+            ribbonButton('ae-rb-add', ADD_SVG, '추가', 'Add', () => addMenu(m.querySelector('.ae-rb-add') as HTMLElement)))
+          wrap.after(m)
         }
         more.querySelector('.ae-rb-lasso')!.classList.toggle('active', lassoOn)
         more.querySelector('.ae-rb-stop')!.classList.toggle('active', readMode)
         more.querySelector('.ae-rb-zoom')!.classList.toggle('active', zoomOn())
-        const armed = inkArmed()
-        penWrap.querySelector('.ae-rb-pen')!.classList.toggle('active', armed && !hlOn)
-        const bar = penWrap.querySelector<HTMLElement>('.rb-color-bar')
+        const armed = inkArmed(), penOut = armed && !hlOn
+        pre.querySelector('.ae-rb-pen')!.classList.toggle('active', penOut)
+        const bar = pre.querySelector<HTMLElement>('.rb-color-bar')
         const c = (() => { try { return g.__aeDrawColor?.() } catch { return null } })()
         if (bar && Array.isArray(c) && bar.style.background !== css(c)) bar.style.background = css(c)
-        eraWrap.querySelector('.ae-rb-eraser')!.classList.toggle('active', eraserOn)
+        let quick = pre.querySelector<HTMLElement>('.ae-rb-quick')!
+        // the editor's colors may not be there yet when the ribbon first shows
+        if (!quick.querySelector('.ae-q-color') && (g.__aeDrawColors ?? []).length) { const q2 = quickBar(); quick.replaceWith(q2); quick = q2 }
+        quick.classList.toggle('on', penOut)
+        for (const x of quick.querySelectorAll<HTMLElement>('.ae-q-width')) x.classList.toggle('active', Number(x.dataset.w) === Number(g.__aePenWidth))
+        for (const x of quick.querySelectorAll<HTMLElement>('.ae-q-color')) {
+          const rgb = (x.dataset.rgb ?? '').split(',').map(Number)
+          x.classList.toggle('active', Array.isArray(c) && rgb.every((v, i) => Math.abs(v - c[i]) < 0.01))
+        }
+        pre.querySelector('.ae-rb-eraser')!.classList.toggle('active', eraserOn)
         wrap.querySelector('.rb-highlight-main')?.classList.toggle('active', armed && hlOn && hlKind === 'highlight')
       }
       for (const m of document.querySelectorAll<HTMLElement>('[data-ae-mark]')) {
