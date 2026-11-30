@@ -166,7 +166,9 @@ function placeNativeGroup() {
 }
 
 // ---- web commands (HANDOFF-PDF §9.4): the screen's ink goes into the file before the editor runs a command ----
-const DIALOGS = '.pdf-modal-mask, [role="dialog"], [aria-modal="true"]'
+// (.ae-mb-back: the editors' choice cards, message-box.ts — role alertdialog; the screen stood over them and the page behind
+// was black, so the ribbon looked gone while the editor waited for an answer)
+const DIALOGS = '.pdf-modal-mask, .ae-mb-back, [role="dialog"], [role="alertdialog"], [aria-modal="true"]'
 let nativeDirty = false // the screen has unsaved work (state message)
 let webStale = false // the screen saved since the editor read the file
 let flushWaiter: ((ok: boolean) => void) | null = null
@@ -182,13 +184,13 @@ export function installNativeHost() {
   const id = path
   const ref = deviceRef(path)
   const title = path.split('/').pop() ?? ''
-  let opened = false, last = '', ribbonSent = false
+  let opened = false, last = '', ribbonSent = false, lastBeat = 0
   const visibleFrame = () => { try { const fe = window.frameElement as HTMLElement | null; return !(fe && (fe.hidden || fe.offsetParent === null)) } catch { return true } }
   void openNativePdf(ref.rel, title, ref.dir, id).then((ok) => {
     if (!ok) { g.__aeNativeHosted = false; document.documentElement.classList.remove('ae-native-host'); note('필기 화면을 열지 못해 편집기로 엽니다'); return }
     opened = true
   })
-  const place = () => {
+  const tick = () => {
     const h = handler()
     if (h && opened) {
       const main = document.querySelector<HTMLElement>('.app-main')
@@ -199,6 +201,8 @@ export function installNativeHost() {
       // keeps its own tools, and they go away when the ribbon shows
       const rbEl = document.querySelector<HTMLElement>('.ribbon')?.getBoundingClientRect()
       const ribbonOn = !!rbEl && rbEl.height > 20 && visibleFrame()
+      // while the ribbon shows its signal repeats: the screen takes its own menus back when the signal stops (the page went dark)
+      if (ribbonOn && ribbonSent && Date.now() - lastBeat > 1000) { lastBeat = Date.now(); try { h.postMessage({ action: 'ribbon', id, on: true }) } catch {} }
       if (ribbonOn !== ribbonSent) {
         ribbonSent = ribbonOn; try { h.postMessage({ action: 'ribbon', id, on: ribbonOn }) } catch {}
         // 진단: why the ribbon came or went (the editor reading a document shows a placeholder, no ribbon)
@@ -228,9 +232,11 @@ export function installNativeHost() {
     document.querySelectorAll<HTMLButtonElement>('.ribbon-tabs > .qa-btn:nth-child(-n+3)').forEach((b) => { if (b.disabled) b.disabled = false })
     // the page / view buttons are disabled by the hidden web editor's own state (no page shown): the screen decides
     document.querySelectorAll<HTMLButtonElement>('.ribbon-body button[disabled]').forEach((b) => { if (mapRibbon(b)) b.disabled = false })
-    requestAnimationFrame(place)
   }
-  requestAnimationFrame(place)
+  const loop = () => { tick(); requestAnimationFrame(loop) }
+  requestAnimationFrame(loop)
+  // the frame's animation frames stop while it is not drawn: this keeps the placement and the ribbon's heartbeat going
+  setInterval(tick, 700)
   const flushNative = () => new Promise<boolean>((resolve) => {
     const t = setTimeout(() => { flushWaiter = null; resolve(false) }, 30000)
     flushWaiter = (ok) => { clearTimeout(t); flushWaiter = null; resolve(ok) }

@@ -77,7 +77,9 @@ final class AENativePdfHandler: NSObject, WKScriptMessageHandler {
         case "dictate":
             vc.toggleListening()
         case "ribbon":
-            vc.setRibbonHosted((m["on"] as? Bool) ?? true)
+            let on = (m["on"] as? Bool) ?? true
+            vc.ribbonBeat = Date()
+            if on != vc.ribbonHosted { vc.setRibbonHosted(on) }
         case "cmd":
             vc.ribbon((m["cmd"] as? String) ?? "", m)
         case "flush":
@@ -177,6 +179,8 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
     /// with the ribbon above, the bars are gone: the page number and the save state float over the page
     private let chip = UILabel()
     private var chipTimer: Timer?
+    /// the last 'ribbon on' signal of the page (it repeats while the ribbon shows)
+    var ribbonBeat = Date()
     private let optionRow = UIStackView()
     private let status = UILabel()
     private let titleButton = UIButton(configuration: .plain())
@@ -457,7 +461,16 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
         NSLayoutConstraint.activate(on ? topFromEdge : topUnderBars)
         chip.isHidden = !on
         chipTimer?.invalidate()
-        chipTimer = on ? Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in self?.refreshChip() } : nil
+        ribbonBeat = Date()
+        chipTimer = on ? Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            self.refreshChip()
+            // the page stopped saying the ribbon is there (it went dark): the screen's own menus come back
+            if Date().timeIntervalSince(self.ribbonBeat) > 6 {
+                AEPdfNative.note("리본 신호가 끊겨 iOS 메뉴를 다시 보입니다")
+                self.setRibbonHosted(false)
+            }
+        } : nil
         refreshChip()
         if on { startWatching() } else { stopWatching() }
         view.layoutIfNeeded()
