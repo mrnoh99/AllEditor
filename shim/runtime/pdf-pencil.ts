@@ -508,12 +508,15 @@ function warmLater() {
     const go = () => { void (window as any).__aeWarmAppend?.(path) }
     const ric = (window as any).requestIdleCallback
     if (ric) ric(go, { timeout: 4000 }); else go()
-  }, 4000)
+  }, 10000) // after the first pages are up: at 4 s it read alongside them and both took seconds (진단 정보)
 }
 const waitingInk = () => held.length + penWaiting.length
 window.addEventListener('pointerdown', (e) => {
   if (!waitingInk()) return
   if (e.pointerType === 'pen' && (e.target as Element | null)?.closest?.('.pdf-draw-active')) { clearTimeout(heldTimer); heldTimer = 0; return }
+  // writing in 확대 쓰기's pad (or its undo, moving the box) is still writing: the strokes wait. Each new stroke there
+  // put the earlier ones into the document, and the pad showed them again only a moment later: writing came out in parts
+  if ((e.target as Element | null)?.closest?.('.ae-zoom-panel, .ae-zoom-box')) return
   flushInk()
 }, true)
 window.addEventListener('pointerup', (e) => { if (held.length && e.pointerType === 'pen' && !heldTimer) heldTimer = window.setTimeout(flushInk, 1500) }, true)
