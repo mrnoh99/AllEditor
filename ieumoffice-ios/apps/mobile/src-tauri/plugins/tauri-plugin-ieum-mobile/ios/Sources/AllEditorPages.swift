@@ -18,6 +18,24 @@ final class AEPageDocs {
         }
         return doc
     }
+    /// the document open for this key (file version), if it is the one open now; nil otherwise
+    func current(key k: String) -> PDFDocument? {
+        lock.lock(); defer { lock.unlock() }
+        return k == key ? doc : nil
+    }
+}
+
+/// a PDF page drawn into a context of `size` (its crop box as shown, /Rotate applied), on white
+func aeDrawPage(_ page: PDFPage, in cg: CGContext, size: CGSize) {
+    let box = page.bounds(for: .cropBox)
+    let turned = page.rotation % 180 != 0
+    let shown = turned ? CGSize(width: box.height, height: box.width) : box.size
+    cg.saveGState()
+    cg.translateBy(x: 0, y: size.height)
+    cg.scaleBy(x: 1, y: -1)
+    cg.scaleBy(x: size.width / max(1, shown.width), y: size.height / max(1, shown.height))
+    page.draw(with: .cropBox, to: cg)
+    cg.restoreGState()
 }
 
 struct AEPageImageArgs: Decodable {

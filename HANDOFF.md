@@ -1,6 +1,7 @@
 # HANDOFF — AllEditor (ieum office for iOS)
 
-Written for an agent starting cold. Read this first, then `README.md`. The user writes Korean; **reply in Korean**,
+Written for an agent starting cold. Read this first, then `README.md`. **PDF editor / Apple Pencil / big PDFs / native pages:
+see `HANDOFF-PDF.md`.** The user writes Korean; **reply in Korean**,
 short, results first, honest about what was and was not verified.
 
 ## 0. DECISION 2026-11-25 — the base is 이음오피스's own iOS app (supersedes §1, §3–§6 where they conflict)

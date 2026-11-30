@@ -131,6 +131,10 @@ const SOURCE_EDITS = {
      "          // a transition: React renders the editor anew in slices and lets a touch or a scroll in between, so\n          // the pages do not stop for it when they settle\n          startTransition(() => setVisible((prev) => {\n            const next = new Set(prev)\n            for (const e of es) {\n              const idx = Number((e.target as HTMLElement).dataset.idx)\n              if (e.isIntersecting) next.add(idx)\n              else next.delete(idx)\n            }\n            return next\n          }))\n"],
     ["        holder.replaceChildren(kept)\n      }\n    }\n",
      "        holder.replaceChildren(kept)\n      } else if (rotationDelta === 0) {\n        // nothing seen of it yet: a small picture from the iPad first (fast), the sharp one replaces it\n        const aeSmall = (globalThis as any).__aeNativePage?.(pageNo - 1, 360) as string | null\n        if (aeSmall) {\n          const im = new Image()\n          im.src = aeSmall\n          im.decode().then(() => {\n            if (holder.isConnected && !holder.querySelector('canvas, img')) {\n              im.className = 'ae-page-thumb'\n              Object.assign(im.style, { position: 'absolute', left: '0', top: '0', width: '100%', height: '100%' })\n              holder.replaceChildren(im)\n            }\n          }).catch(() => {})\n        }\n      }\n    }\n"],
+    ["    const aeKey = aeThumbKey(doc, pageNo, rotationDelta)\n",
+     "    const aeKey = aeThumbKey(doc, pageNo, rotationDelta)\n    // [AllEditor] native pages (shim/runtime/native-pages.ts) leave a page with an unsaved turn to the web\n    holder.dataset.aeRot = String(rotationDelta)\n"],
+    ["        if ((annots as Array<{ subtype?: string }>).some((a) => a.subtype === 'Widget')) aeUrl = null\n",
+     "        if ((annots as Array<{ subtype?: string }>).some((a) => a.subtype === 'Widget')) {\n          aeUrl = null\n          holder.dataset.aeNoNative = '1' // native pages leave it to the web too\n        }\n"],
   ],
   'apps/pdf/src/main/save-pdf.ts': [
     ["    doc.addPage([blank.width, blank.height])\n",

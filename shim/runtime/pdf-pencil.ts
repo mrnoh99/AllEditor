@@ -402,7 +402,8 @@ function updateDetail() {
     const old = holder?.querySelector<HTMLImageElement>(`img.${DETAIL}`) ?? null
     const base = holder?.querySelector<HTMLImageElement>('img.ae-native-page') ?? null
     const onScreen = r.bottom > view.top && r.top < view.bottom && r.right > view.left && r.left < view.right
-    if (!holder || !base || !onScreen || r.width * dpr <= base.naturalWidth * 1.15) { old?.remove(); continue }
+    // a page drawn by the app itself (native-pages.ts) is sharp at any zoom already
+    if (!holder || !base || !onScreen || page.classList.contains('ae-nshown') || r.width * dpr <= base.naturalWidth * 1.15) { old?.remove(); continue }
     // the part on screen, in fractions of the page (a little rounded, so small moves keep the same picture)
     const q = (v: number) => Math.round(Math.min(1, Math.max(0, v)) * 400) / 400
     const x0 = q((Math.max(r.left, view.left) - r.left) / r.width), x1 = q((Math.min(r.right, view.right) - r.left) / r.width)
