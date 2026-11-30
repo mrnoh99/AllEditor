@@ -106,6 +106,11 @@ html.ae-reading .ae-rb-stop{color:#ff3b30}
 .ae-zoom-bar button{min-width:40px;height:36px;border-radius:9px;border:1px solid rgba(128,128,128,.3);background:none;color:inherit;font-size:17px}
 .ae-zoom-bar .gap{flex:1}
 .ae-insert-hint{position:fixed;left:50%;top:calc(env(safe-area-inset-top,0px) + 150px);transform:translateX(-50%);z-index:1400;padding:8px 14px;border-radius:10px;background:rgba(10,132,255,.95);color:#fff;font-size:14px;pointer-events:none;box-shadow:0 4px 14px rgba(0,0,0,.2)}
+.ae-text-edit{position:absolute;z-index:30;display:flex;align-items:flex-start;gap:6px;transform:translateY(-2px)}
+.ae-text-edit textarea{min-width:140px;padding:2px 4px;border:1.5px dashed #0a84ff;border-radius:4px;background:rgba(255,255,255,.92);
+  resize:none;overflow:hidden;font-family:'NanumGothic',sans-serif;outline:none;white-space:pre;box-sizing:content-box}
+.ae-text-done{height:30px;padding:0 10px;border-radius:8px;border:none;background:#0a84ff;color:#fff;font-size:14px;white-space:nowrap}
+html.ae-text-placing .pdf-scroll{cursor:text}
 .ae-zoom-grip{position:absolute;right:-11px;bottom:-11px;width:22px;height:22px;border-radius:11px;background:#0a84ff;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.3);cursor:nwse-resize;touch-action:none}
 .ae-zoom-pad{flex:none;height:300px;margin:0 10px 10px;background:#fff;border-radius:6px;touch-action:none;position:relative;overflow:hidden}
 .ae-zoom-pad canvas{position:absolute;inset:0;width:100%;height:100%}
@@ -374,6 +379,56 @@ let nativeFails = 0
   return devicePageUrl(docPath(), pageIndex, Math.min(width, 1800))
 }
 ;(window as any).__aeNativePageFailed = () => { nativeFails++ }
+// a zoomed big PDF stays sharp (as GoodNotes draws only what is on screen): when a page is shown bigger than its
+// picture, the part of it on the screen is drawn again by the iPad at the screen's own resolution and laid over the
+// picture, once the pages stop moving
+const DETAIL = 'ae-page-detail'
+let detailTimer = 0
+function detailLater() { clearTimeout(detailTimer); detailTimer = window.setTimeout(updateDetail, 220) }
+function updateDetail() {
+  if (!bigDoc() || nativeFails >= 2) return
+  const sc = document.querySelector<HTMLElement>('.pdf-scroll'); if (!sc) return
+  const view = sc.getBoundingClientRect()
+  const dpr = Math.min(window.devicePixelRatio || 1, 2)
+  for (const page of document.querySelectorAll<HTMLElement>('.pdf-page')) {
+    const r = page.getBoundingClientRect()
+    const holder = page.querySelector<HTMLElement>('.pdf-page-content')
+    const old = holder?.querySelector<HTMLImageElement>(`img.${DETAIL}`) ?? null
+    const base = holder?.querySelector<HTMLImageElement>('img.ae-native-page') ?? null
+    const onScreen = r.bottom > view.top && r.top < view.bottom && r.right > view.left && r.left < view.right
+    if (!holder || !base || !onScreen || r.width * dpr <= base.naturalWidth * 1.15) { old?.remove(); continue }
+    // the part on screen, in fractions of the page (a little rounded, so small moves keep the same picture)
+    const q = (v: number) => Math.round(Math.min(1, Math.max(0, v)) * 400) / 400
+    const x0 = q((Math.max(r.left, view.left) - r.left) / r.width), x1 = q((Math.min(r.right, view.right) - r.left) / r.width)
+    const y0 = q((Math.max(r.top, view.top) - r.top) / r.height), y1 = q((Math.min(r.bottom, view.bottom) - r.top) / r.height)
+    if (x1 - x0 <= 0 || y1 - y0 <= 0) { old?.remove(); continue }
+    const outW = Math.min(3000, Math.round((x1 - x0) * r.width * dpr))
+    const url0 = devicePageUrl(docPath(), Number(page.dataset.page), outW)
+    if (!url0) continue
+    const url = `${url0}&crop=${x0},${y0},${(x1 - x0).toFixed(4)},${(y1 - y0).toFixed(4)}`
+    if (old?.dataset.want === url) continue
+    if (old) old.dataset.want = url
+    const im = new Image()
+    im.className = DETAIL
+    im.dataset.want = url
+    Object.assign(im.style, { position: 'absolute', left: `${x0 * 100}%`, top: `${y0 * 100}%`, width: `${(x1 - x0) * 100}%`, height: `${(y1 - y0) * 100}%`, pointerEvents: 'none' })
+    im.src = url
+    const t0 = performance.now()
+    im.decode().then(() => {
+      // still the page's picture and still wanted: laid over it, under the text layer
+      if (!base.isConnected || (old && old.isConnected && old.dataset.want !== url)) return
+      const cur = holder.querySelector(`img.${DETAIL}`)
+      if (cur && cur !== old) cur.remove()
+      if (old) old.replaceWith(im); else base.after(im)
+      if (detailNotes++ < 6) note(`확대 부분 선명하게: ${outW} px, ${Math.round(performance.now() - t0)} ms`)
+    }).catch(() => {})
+  }
+}
+let detailNotes = 0
+addEventListener('scroll', (e) => { if ((e.target as Element | null)?.classList?.contains?.('pdf-scroll')) detailLater() }, true)
+addEventListener('resize', detailLater)
+// a zoom (the slider, a pinch) changes the pages' size without a scroll every time
+setInterval(() => { if (bigDoc() && document.querySelector('img.ae-native-page')) updateDetail() }, 1200)
 // the stroke being written is drawn by the iPad itself (AllEditorInk.swift, message "aeInk"): where the pages are on
 // the screen, the pen's color and width, and whether the pen is out in this tab, sent whenever one of them changes
 let inkSent = ''
@@ -412,7 +467,23 @@ document.addEventListener('visibilitychange', sendInkSoon)
 setInterval(sendInkState, 1000) // a tab shown or hidden by the home page
 // 진단 정보: how long a page of a big PDF took to draw (the first 15 of a tab)
 let pageNotes = 0
-;(window as any).__aeNotePageRender = (pageNo: number, ms: number) => { if (bigDoc() && pageNotes++ < 15) note(`페이지 ${pageNo} 그리기: ${Math.round(ms)} ms`) }
+;(window as any).__aeNotePageRender = (pageNo: number, ms: number) => {
+  if (!bigDoc()) return
+  if (pageNotes++ < 15) note(`페이지 ${pageNo} 그리기: ${Math.round(ms)} ms`)
+  warmLater()
+}
+// the first save's index read done ahead, a few seconds after the pages first show (pdf-append.ts __aeWarmAppend)
+let warmFor = ''
+function warmLater() {
+  const path = docPath()
+  if (!path || warmFor === path) return
+  warmFor = path
+  setTimeout(() => {
+    const go = () => { void (window as any).__aeWarmAppend?.(path) }
+    const ric = (window as any).requestIdleCallback
+    if (ric) ric(go, { timeout: 4000 }); else go()
+  }, 4000)
+}
 const waitingInk = () => held.length + penWaiting.length
 window.addEventListener('pointerdown', (e) => {
   if (!waitingInk()) return
@@ -448,7 +519,7 @@ for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'] 
 window.addEventListener('click', (e) => { if (e.isTrusted && performance.now() - insertedAt < 500) { e.stopImmediatePropagation(); e.preventDefault() } }, true)
 let insertHint: HTMLElement | null = null
 function showInsertHint() {
-  const on = inserting()
+  const on = inserting() || textMode
   if (on && !insertHint) {
     insertHint = document.createElement('div'); insertHint.className = 'ae-insert-hint'
     insertHint.textContent = KO() ? '글을 넣을 곳을 펜이나 손가락으로 탭하세요' : 'Tap where the text goes'
@@ -456,6 +527,99 @@ function showInsertHint() {
   } else if (!on && insertHint) { insertHint.remove(); insertHint = null }
 }
 setInterval(showInsertHint, 300)
+// 텍스트 넣기 typed on the page (as GoodNotes' text tool): the ribbon's 텍스트 넣기 (or 추가 › 텍스트 상자), then a tap
+// on a page opens a box right there to type in; a tap elsewhere or 완료 puts the text into the page (App.tsx
+// __aeTextAt, one undo step), in the size and color last chosen in the editor's text dialog
+let textMode = false
+let textBox: { el: HTMLElement; ta: HTMLTextAreaElement; origIdx: number; vx: number; vy: number; size: number } | null = null
+function startTextMode() {
+  finishTextBox(true)
+  ;(window as any).__aeFlushInk?.()
+  if (inkArmed()) setInk(false)
+  if (eraserOn) setEraser(false)
+  if (lassoOn) setLasso(false)
+  textMode = true
+  document.documentElement.classList.add('ae-text-placing')
+  showInsertHint()
+}
+function stopTextMode() {
+  textMode = false
+  document.documentElement.classList.remove('ae-text-placing')
+  showInsertHint()
+}
+function finishTextBox(keep: boolean) {
+  const b = textBox
+  if (!b) return
+  textBox = null
+  const text = b.ta.value.replace(/\s+$/, '')
+  b.el.remove()
+  if (keep && text.trim()) void (window as any).__aeTextAt?.(b.origIdx, b.vx, b.vy + b.size * 0.88, text)
+}
+function openTextBox(page: HTMLElement, clientX: number, clientY: number) {
+  const st = (window as any).__aeTextStyle?.() ?? { size: 14, color: '#111111', align: 'left', scale: 1 }
+  const scale = Number(st.scale) || 1, size = Number(st.size) || 14
+  const r = page.getBoundingClientRect()
+  const origIdx = Number(page.dataset.page)
+  const vx = (clientX - r.left) / scale, vy = (clientY - r.top) / scale
+  const el = document.createElement('div'); el.className = 'ae-text-edit'
+  Object.assign(el.style, { left: `${clientX - r.left}px`, top: `${clientY - r.top}px` })
+  const ta = document.createElement('textarea')
+  ta.rows = 1; ta.spellcheck = false
+  ta.setAttribute('aria-label', KO() ? '넣을 글' : 'Text')
+  Object.assign(ta.style, { fontSize: `${size * scale}px`, lineHeight: '1.2', color: String(st.color), textAlign: String(st.align) })
+  const grow = () => {
+    ta.style.height = 'auto'; ta.style.height = `${ta.scrollHeight}px`
+    ta.style.width = 'auto'; ta.style.width = `${Math.max(140, Math.min(r.right - clientX - 8, ta.scrollWidth + 12))}px`
+  }
+  ta.addEventListener('input', grow)
+  ta.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); finishTextBox(false) }
+    e.stopPropagation() // the editor's shortcuts (undo, delete) are not the box's typing
+  })
+  const done = document.createElement('button'); done.type = 'button'; done.className = 'ae-text-done'
+  done.textContent = KO() ? '완료' : 'Done'
+  done.addEventListener('pointerdown', (e) => e.stopPropagation())
+  done.addEventListener('click', (e) => { e.stopPropagation(); finishTextBox(true) })
+  for (const t of ['pointerdown', 'pointerup', 'click', 'mousedown', 'touchstart'] as const) el.addEventListener(t, (e) => e.stopPropagation())
+  el.append(ta, done)
+  page.append(el)
+  textBox = { el, ta, origIdx, vx, vy, size }
+  grow()
+  ta.focus()
+}
+let textDown: { id: number; x: number; y: number } | null = null
+for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'] as const) {
+  window.addEventListener(type, (e) => {
+    const t = e.target as Element | null
+    if (t?.closest?.('.ae-text-edit')) return
+    // a box open and a touch elsewhere: the text goes in
+    if (textBox && type === 'pointerdown' && !textMode) { finishTextBox(true); return }
+    if (!textMode) return
+    const page = t?.closest?.<HTMLElement>('.pdf-page')
+    if (!page || t!.closest('button, input, textarea, select, a, [contenteditable=true]')) {
+      if (type === 'pointerdown' && !t?.closest?.('.pdf-scroll')) stopTextMode() // the ribbon, another tool: no text
+      return
+    }
+    e.stopImmediatePropagation()
+    if (type === 'pointerdown') { textDown = { id: e.pointerId, x: e.clientX, y: e.clientY }; return }
+    if (!textDown || textDown.id !== e.pointerId) return
+    if (type === 'pointermove') { if (Math.hypot(e.clientX - textDown.x, e.clientY - textDown.y) > 12) textDown = null; return }
+    const at = textDown; textDown = null
+    if (type !== 'pointerup') return
+    e.preventDefault()
+    insertedAt = performance.now() // the click that follows is the box's, not the page's
+    stopTextMode()
+    openTextBox(page, at.x, at.y)
+  }, true)
+}
+// the editor's own 텍스트 넣기 opens the box on the page instead of its dialog (the dialog still edits a text put in)
+window.addEventListener('click', (e) => {
+  const b = (e.target as Element | null)?.closest?.<HTMLElement>('button.rb-big')
+  const names = ['텍스트 넣기', 'Insert text']
+  if (!b || !(names.includes((b.dataset.tip ?? '').trim()) || names.includes((b.textContent ?? '').trim()))) return
+  e.stopImmediatePropagation(); e.preventDefault()
+  if (textMode) stopTextMode(); else startTextMode()
+}, true)
 let penUpAt = 0
 window.addEventListener('pointerup', (e) => { if (e.pointerType === 'pen' && (e.target as Element | null)?.closest?.('.pdf-draw-active')) penUpAt = performance.now() }, true)
 for (const type of ['click', 'dblclick'] as const) {
@@ -547,6 +711,9 @@ function penLayerCommit(): number {
 const PEN_IDLE_MS = 10000
 
 // ---- the stroke kept: a light smoothing of the Pencil's points (DrawLayer.tsx aeFinish) ----
+;(window as any).__aeRecognize = (pts: number[], unit: number, lineOnly: boolean): number[] | null => recognize(pts, unit, lineOnly)
+/** the native layer drawing the stroke being written lets go of it (a held stroke became a shape) */
+;(window as any).__aeInkClear = () => { try { (window as any).webkit?.messageHandlers?.aeInk?.postMessage({ clear: true }) } catch {} }
 ;(window as any).__aeSmooth = (path: number[]): number[] => {
   if (path.length < 8) return path
   const n = path.length / 2, out: number[] = [path[0]!, path[1]!]
@@ -880,7 +1047,7 @@ export function installPdfPencil() {
       const ko = KO(), lead = (t: string) => `<span class="ae-pop-line" style="justify-content:center">${t}</span>`
       p.append(
         item(ko ? '이미지' : 'Image', lead('🖼'), false, () => { flushInk(); void clickEngine(['이미지 삽입', 'Insert image']) }),
-        item(ko ? '텍스트 상자' : 'Text box', lead('T'), false, () => { flushInk(); setReadMode(false); void clickEngine(['텍스트 넣기', 'Insert text']) }),
+        item(ko ? '텍스트 상자' : 'Text box', lead('T'), false, () => { flushInk(); setReadMode(false); startTextMode() }),
         item(ko ? '책갈피' : 'Bookmark', lead('🔖'), false, () => {
           if (g.__aeAddBookmark?.()) { markToastText(ko ? '이 페이지에 책갈피를 넣었습니다 (저장하면 남습니다)' : 'Bookmark added (kept when saved)'); return }
           markToastText(ko ? '목차(책갈피) 창을 한 번 연 뒤 다시 해 주세요' : 'Open the outline panel once, then try again')
@@ -1114,7 +1281,29 @@ export function installPdfPencil() {
   // ---- the big-PDF pen layer: the Pencil's pen strokes (not the highlighter's or the markup pens') ----
   {
     const g = window as any
-    let cur: { id: number; origIdx: number; pts: number[]; color: [number, number, number] } | null = null
+    let cur: { id: number; origIdx: number; pts: number[]; color: [number, number, number]; snap?: number[] } | null = null
+    // the pen held still at the end of a stroke: after half a second the stroke becomes the shape it looks like
+    let holdAt: [number, number] = [0, 0], holdTimer = 0
+    const holdLater = (x: number, y: number) => {
+      if (Math.hypot(x - holdAt[0], y - holdAt[1]) < 4) return
+      holdAt = [x, y]
+      clearTimeout(holdTimer)
+      holdTimer = window.setTimeout(() => {
+        if (!cur || cur.snap || cur.pts.length < 8) return
+        const shape = recognize(cur.pts, 1, false)
+        if (!shape) return
+        cur.snap = shape
+        g.__aeInkClear?.()
+        penRedraw()
+        const ctx = penCtx(); if (!ctx) return
+        const zoom = Number(g.__aePdfZoom?.()) || 1
+        ctx.strokeStyle = css(cur.color); ctx.lineCap = 'round'; ctx.lineJoin = 'round'
+        ctx.lineWidth = Math.max(0.5, (Number(g.__aePenWidth) || 2) * (Number(g.__aePenScale?.()) || 1) * zoom)
+        ctx.beginPath()
+        for (let i = 0; i + 1 < shape.length; i += 2) i ? ctx.lineTo(shape[i]!, shape[i + 1]!) : ctx.moveTo(shape[i]!, shape[i + 1]!)
+        ctx.stroke()
+      }, 500)
+    }
     // every PDF: on a small one the editor is quicker, but the stroke still waits on nothing while the Pencil writes
     const usesLayer = (e: PointerEvent) => e.pointerType === 'pen' && inkArmed() && !hlOn && !eraserOn && !lassoOn
     const onPen = (e: PointerEvent) => {
@@ -1128,12 +1317,15 @@ export function installPdfPencil() {
         clearTimeout(heldTimer); heldTimer = 0
         const c = (() => { try { return g.__aeDrawColor?.() } catch { return null } })()
         cur = { id: e.pointerId, origIdx, pts: [e.clientX, e.clientY], color: Array.isArray(c) && c.length >= 3 ? [c[0], c[1], c[2]] : [0.86, 0.22, 0.18] }
+        holdAt = [e.clientX, e.clientY]; clearTimeout(holdTimer)
         lastPen = Date.now()
         return
       }
       if (!cur || e.pointerId !== cur.id) return
       e.stopPropagation(); e.preventDefault()
       if (e.type === 'pointermove') {
+        if (cur.snap) return // a shape now: the pen lifts to keep it
+        holdLater(e.clientX, e.clientY)
         const ctx = penCtx(); if (!ctx) return
         const zoom = Number(g.__aePdfZoom?.()) || 1
         ctx.strokeStyle = css(cur.color); ctx.lineWidth = Math.max(0.5, (Number(g.__aePenWidth) || 2) * (Number(g.__aePenScale?.()) || 1) * zoom)
@@ -1146,10 +1338,11 @@ export function installPdfPencil() {
       }
       // lifted: the stroke is kept in its page's coordinates, smoothed, with the width it was drawn with
       const st = cur; cur = null
+      clearTimeout(holdTimer)
       if (st.pts.length < 6) { penRedraw(); return }
-      const raw = g.__aePenToPdf?.(st.origIdx, st.pts) as number[] | null
+      const raw = g.__aePenToPdf?.(st.origIdx, st.snap ?? st.pts) as number[] | null
       if (!raw || raw.length < 4) { penRedraw(); return }
-      const path = (g.__aeSmooth?.(raw) as number[] | undefined) ?? raw
+      const path = st.snap ? raw : ((g.__aeSmooth?.(raw) as number[] | undefined) ?? raw)
       penWaiting.push({ origIdx: st.origIdx, path, color: st.color, width: (Number(g.__aePenWidth) || 2) * (Number(g.__aePenScale?.()) || 1) })
       penRedo.length = 0
       penRedraw()
@@ -1579,4 +1772,92 @@ export function installPdfPencil() {
       setEraser(true)
     }
   })
+}
+
+// ---- 그리고 멈추면 도형 (GoodNotes' draw and hold): a stroke held still at its end for half a second becomes the shape
+// it looks like: a straight line, an ellipse, a rectangle, a triangle or another polygon of up to six corners; a
+// highlighter's stroke becomes a straight line. Points are [x, y, x, y, ...] in any units, `unit` pixels each ----
+function recognize(pts: number[], unit: number, lineOnly: boolean): number[] | null {
+  const n = pts.length >> 1
+  if (n < 4) return null
+  const P: Array<[number, number]> = []
+  for (let i = 0; i < n; i++) P.push([pts[2 * i]!, pts[2 * i + 1]!])
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, len = 0
+  for (let i = 0; i < n; i++) {
+    const [x, y] = P[i]!
+    if (x < x0) x0 = x; if (y < y0) y0 = y; if (x > x1) x1 = x; if (y > y1) y1 = y
+    if (i) len += Math.hypot(x - P[i - 1]![0], y - P[i - 1]![1])
+  }
+  const w = x1 - x0, h = y1 - y0, diag = Math.hypot(w, h)
+  if (diag * unit < 16) return null
+  const S = P[0]!, E = P[n - 1]!
+  const segDist = (p: [number, number], a: [number, number], b: [number, number]) => {
+    const dx = b[0] - a[0], dy = b[1] - a[1], l2 = dx * dx + dy * dy
+    const t = l2 ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2)) : 0
+    return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy)
+  }
+  // a line: every point near the segment from the start to the end
+  const se = Math.hypot(E[0] - S[0], E[1] - S[1])
+  let far = 0
+  for (const p of P) far = Math.max(far, segDist(p, S, E))
+  if (se > 0 && far <= Math.max(6 / unit, se * 0.07) && len < se * 1.25) {
+    // a few points along it (the editor drops a stroke of fewer than three points as a stray tap)
+    const out: number[] = []
+    for (let i = 0; i <= 8; i++) out.push(S[0] + (E[0] - S[0]) * i / 8, S[1] + (E[1] - S[1]) * i / 8)
+    return out
+  }
+  if (lineOnly) return null
+  // closed shapes: the end comes back near the start
+  if (se > Math.max(w, h) * 0.3 || len < diag * 1.5) return null
+  // corners by Ramer–Douglas–Peucker over the loop
+  const rdp = (a: number, b: number, eps: number, out: number[]) => {
+    let best = -1, idx = -1
+    for (let i = a + 1; i < b; i++) { const d = segDist(P[i]!, P[a]!, P[b]!); if (d > best) { best = d; idx = i } }
+    if (best > eps) { rdp(a, idx, eps, out); out.push(idx); rdp(idx, b, eps, out) }
+  }
+  // split the loop at the point farthest from the start, so both halves are simplified
+  let fi = 0, fd = -1
+  for (let i = 0; i < n; i++) { const d = Math.hypot(P[i]![0] - S[0], P[i]![1] - S[1]); if (d > fd) { fd = d; fi = i } }
+  const eps = diag * 0.07
+  const idx: number[] = [0]; rdp(0, fi, eps, idx); idx.push(fi); rdp(fi, n - 1, eps, idx)
+  let corners = idx.map((i) => P[i]!)
+  // the loop's own end is its start: a corner next to the first is the same corner
+  while (corners.length > 1 && Math.hypot(corners[corners.length - 1]![0] - S[0], corners[corners.length - 1]![1] - S[1]) < diag * 0.15) corners.pop()
+  // nearly straight corners (≥ 160°) are no corners
+  const turn = (a: [number, number], b: [number, number], c: [number, number]) => {
+    const v1 = [a[0] - b[0], a[1] - b[1]], v2 = [c[0] - b[0], c[1] - b[1]]
+    const cos = (v1[0]! * v2[0]! + v1[1]! * v2[1]!) / (Math.hypot(v1[0]!, v1[1]!) * Math.hypot(v2[0]!, v2[1]!) || 1)
+    return Math.acos(Math.max(-1, Math.min(1, cos))) * 180 / Math.PI
+  }
+  for (let changed = true; changed && corners.length > 3;) {
+    changed = false
+    for (let i = 0; i < corners.length; i++) {
+      const a = corners[(i + corners.length - 1) % corners.length]!, b = corners[i]!, c = corners[(i + 1) % corners.length]!
+      if (turn(a, b, c) > 160) { corners.splice(i, 1); changed = true; break }
+    }
+  }
+  // how far the drawing is from a shape: the mean distance of its points to the shape's outline, by the shape's size
+  const errPoly = (poly: Array<[number, number]>) => {
+    let sum = 0
+    for (const p of P) { let d = Infinity; for (let i = 0; i < poly.length; i++) d = Math.min(d, segDist(p, poly[i]!, poly[(i + 1) % poly.length]!)); sum += d }
+    return sum / n / Math.max(1e-6, Math.min(w, h) || diag)
+  }
+  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, rx = w / 2, ry = h / 2
+  let errEll = 0
+  for (const [x, y] of P) errEll += Math.abs(Math.hypot((x - cx) / (rx || 1), (y - cy) / (ry || 1)) - 1)
+  errEll /= n
+  const closed = (poly: Array<[number, number]>) => [...poly, poly[0]!].flat()
+  const box: Array<[number, number]> = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+  if (corners.length === 4) {
+    const eb = errPoly(box), ep = errPoly(corners)
+    return eb < 0.1 && eb <= ep * 1.6 ? closed(box) : closed(corners)
+  }
+  if (corners.length === 3 && errPoly(corners) < 0.12) return closed(corners)
+  if (errEll < 0.16 && Math.min(w, h) * unit > 10) {
+    const out: number[] = []
+    for (let i = 0; i <= 72; i++) { const a = (i / 72) * Math.PI * 2; out.push(cx + rx * Math.cos(a), cy + ry * Math.sin(a)) }
+    return out
+  }
+  if (corners.length >= 5 && corners.length <= 6 && errPoly(corners) < 0.1) return closed(corners)
+  return null
 }

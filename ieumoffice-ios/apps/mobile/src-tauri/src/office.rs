@@ -491,6 +491,8 @@ fn handle<R: Runtime>(app: &AppHandle<R>, req: Request<Vec<u8>>) -> Response<Vec
                     "page": q.get("page").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0),
                     "width": q.get("width").and_then(|v| v.parse::<f64>().ok()).unwrap_or(1200.0),
                     "key": q.get("key").cloned().unwrap_or_default(),
+                    // a part of the page only ("x,y,w,h" fractions): a zoomed page's visible part, drawn sharp
+                    "crop": q.get("crop").cloned(),
                 });
                 let out = tauri_plugin_ieum_mobile::office_native_call(app, "renderPageImage", args)?;
                 let data = out.get("data").and_then(Value::as_str).ok_or_else(|| "pageImage: no image".to_string())?;

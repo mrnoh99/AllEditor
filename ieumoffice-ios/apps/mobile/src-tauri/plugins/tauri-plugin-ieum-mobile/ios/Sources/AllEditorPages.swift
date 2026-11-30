@@ -25,6 +25,8 @@ struct AEPageImageArgs: Decodable {
     let page: Int
     let width: Double
     let key: String?
+    /// a part of the page only: "x,y,w,h" as fractions of the page as shown (a zoomed page's visible part, drawn sharp)
+    let crop: String?
 }
 
 extension AllEditorOfficePlugin {
@@ -38,24 +40,47 @@ extension AllEditorOfficePlugin {
                 // the crop box as the page is shown (its /Rotate applied), at the width asked for
                 let box = page.bounds(for: .cropBox)
                 let turned = page.rotation % 180 != 0
+                let shown = turned ? CGSize(width: box.height, height: box.width) : box.size
                 let w = max(16, min(a.width, 4096))
-                let ratio = turned ? box.width / max(1, box.height) : box.height / max(1, box.width)
-                let size = CGSize(width: w, height: (w * ratio).rounded())
-                let format = UIGraphicsImageRendererFormat()
-                format.scale = 1
-                format.opaque = true
-                let image = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
-                    UIColor.white.setFill()
-                    ctx.fill(CGRect(origin: .zero, size: size))
-                    let cg = ctx.cgContext
-                    cg.saveGState()
-                    // PDF space is y-up: flip, then scale the page (its display box) into the picture
-                    cg.translateBy(x: 0, y: size.height)
-                    cg.scaleBy(x: 1, y: -1)
-                    let shown = turned ? CGSize(width: box.height, height: box.width) : box.size
-                    cg.scaleBy(x: size.width / shown.width, y: size.height / shown.height)
-                    page.draw(with: .cropBox, to: cg)
-                    cg.restoreGState()
+                // the part asked for (the whole page unless a crop is given)
+                var part = CGRect(x: 0, y: 0, width: 1, height: 1)
+                if let c = a.crop?.split(separator: ",").compactMap({ Double($0) }), c.count == 4, c[2] > 0, c[3] > 0 {
+                    part = CGRect(x: max(0, c[0]), y: max(0, c[1]), width: min(1, c[2]), height: min(1, c[3]))
+                }
+                let partW = part.width * shown.width, partH = part.height * shown.height
+                let size = CGSize(width: w, height: max(1, (w * partH / max(1, partW)).rounded()))
+                let image: UIImage
+                if a.crop == nil && w <= 480 {
+                    // a small picture (a page coming into view, a neighbour drawn ahead): PDFKit's own thumbnail, which
+                    // decodes a scan at the size needed instead of in full
+                    // (laid on white: a JPEG has no see-through, and a clear thumbnail would come out black)
+                    let thumb = page.thumbnail(of: size, for: .cropBox)
+                    let format = UIGraphicsImageRendererFormat()
+                    format.scale = 1
+                    format.opaque = true
+                    image = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+                        UIColor.white.setFill()
+                        ctx.fill(CGRect(origin: .zero, size: size))
+                        thumb.draw(in: CGRect(origin: .zero, size: size))
+                    }
+                } else {
+                    let format = UIGraphicsImageRendererFormat()
+                    format.scale = 1
+                    format.opaque = true
+                    image = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+                        UIColor.white.setFill()
+                        ctx.fill(CGRect(origin: .zero, size: size))
+                        let cg = ctx.cgContext
+                        cg.saveGState()
+                        // PDF space is y-up: flip, then scale the page (its display box) so the part fills the picture
+                        cg.translateBy(x: 0, y: size.height)
+                        cg.scaleBy(x: 1, y: -1)
+                        let s = size.width / partW
+                        cg.scaleBy(x: s, y: s)
+                        cg.translateBy(x: -part.minX * shown.width, y: -(shown.height * (1 - part.maxY)))
+                        page.draw(with: .cropBox, to: cg)
+                        cg.restoreGState()
+                    }
                 }
                 guard let data = image.jpegData(compressionQuality: 0.85) else { invoke.reject("no image"); return }
                 invoke.resolve(["data": data.base64EncodedString()])

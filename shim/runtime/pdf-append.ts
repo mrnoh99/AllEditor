@@ -439,6 +439,32 @@ export function appendable(q: any): boolean {
 }
 
 /**
+ * A big PDF's index read ahead, while nothing else goes on after it opens: its first save then only writes (it read
+ * the index first: 7.5 s for a 200 MB file on an iPad, 진단 정보). Once per file version.
+ */
+let warmed = ''
+;(globalThis as any).__aeWarmAppend = async (path: string): Promise<void> => {
+  const target = remoteAppendTarget(path)
+  if (!target) return
+  const key = `${path}:${target.size}`
+  if (warmed === key || (xrefCache?.key === path && xrefCache.size === target.size)) return
+  warmed = key
+  const t0 = Date.now()
+  let h: Handle | null = null
+  try {
+    h = await (fs as any).promises.open(path, 'r')
+    const doc = new Doc(new Reader(h!, target.size), PDFContext.create())
+    await doc.load()
+    if (!(xrefCache?.key === path && xrefCache.size === target.size)) {
+      xrefCache = { key: path, size: target.size, xref: doc.xref, trailer: doc.trailer, lastXref: doc.lastXref, lastWasStream: doc.lastWasStream }
+    }
+    note(`저장 준비: 목록 미리 읽기 ${Date.now() - t0} ms`)
+  } catch (e) {
+    note(`저장 준비 실패: ${String((e as Error)?.message ?? e).slice(0, 100)}`)
+  } finally { await h?.close().catch(() => {}) }
+}
+
+/**
  * The editor reopens the document after every save (App.tsx loadDoc). After an appended save the new file is the old
  * one plus the update: the bytes come from the document still open (pdf.js keeps them) and the update just written,
  * instead of 200 MB read from the device again. null: read the file as usual.

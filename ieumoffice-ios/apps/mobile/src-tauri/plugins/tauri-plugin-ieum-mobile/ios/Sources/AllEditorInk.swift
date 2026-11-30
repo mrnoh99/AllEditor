@@ -36,6 +36,8 @@ final class AELiveInk: NSObject, WKScriptMessageHandler, UIGestureRecognizerDele
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let m = message.body as? [String: Any] else { return }
+        // the stroke being written became a shape (held still at its end): the page draws the shape, this layer lets go
+        if (m["clear"] as? Bool) == true { drawing = false; clear(); return }
         on = (m["on"] as? Bool) ?? false
         if let r = m["rect"] as? [Double], r.count == 4 { area = CGRect(x: r[0], y: r[1], width: r[2], height: r[3]) }
         if let w = m["width"] as? Double { width = CGFloat(max(0.5, w)) }
