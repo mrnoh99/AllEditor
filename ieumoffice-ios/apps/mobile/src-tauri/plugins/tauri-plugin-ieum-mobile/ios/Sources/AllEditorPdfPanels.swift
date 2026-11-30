@@ -347,7 +347,7 @@ final class AESignatureController: UIViewController {
 
 // MARK: 페이지 순서 (the pages as pictures: press and drag to move, press-and-hold menu to turn, copy, delete)
 
-final class AEPageCell: UICollectionViewCell {
+final class AEOrganizerCell: UICollectionViewCell {
     let image = UIImageView()
     let number = UILabel()
     override init(frame: CGRect) {
@@ -407,7 +407,7 @@ final class AEPageOrganizer: UIViewController, UICollectionViewDataSource, UICol
         grid.backgroundColor = .systemBackground
         grid.dataSource = self
         grid.delegate = self
-        grid.register(AEPageCell.self, forCellWithReuseIdentifier: "p")
+        grid.register(AEOrganizerCell.self, forCellWithReuseIdentifier: "p")
         view.addSubview(grid)
         NSLayoutConstraint.activate([
             grid.topAnchor.constraint(equalTo: view.topAnchor),
@@ -449,7 +449,7 @@ final class AEPageOrganizer: UIViewController, UICollectionViewDataSource, UICol
     func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int { doc.pageCount }
 
     func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
-        let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "p", for: indexPath) as! AEPageCell
+        let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "p", for: indexPath) as! AEOrganizerCell
         cell.number.text = "\(indexPath.item + 1)"
         cell.image.image = nil
         if let page = doc.page(at: indexPath.item) {

@@ -737,6 +737,17 @@ const busy = new Set<string>()
   return r ?? { ok: false, error: 'no writer' }
 }
 
+// the writing screen asks for its quick save by message (it cannot call into this frame: the app's top page is another origin)
+window.addEventListener('message', (e) => {
+  const d = e.data as { type?: string; req?: string; rel: string; dir: string; id: string; size: number; pages: unknown } | null
+  if (d?.type !== 'ae-native-save-ink' || !d.req) return
+  void (async () => {
+    let r: { ok?: boolean; error?: string } | undefined
+    try { r = await (window as any).__aeNativeSaveInk(d.rel, d.dir, d.id, d.size, d.pages) } catch (err) { r = { ok: false, error: String((err as Error)?.message ?? err) } }
+    try { (window as any).webkit?.messageHandlers?.aeNativePdf?.postMessage({ action: 'inkResult', id: d.id, req: d.req, ok: !!r?.ok, why: r?.error ?? '' }) } catch {}
+  })()
+})
+
 async function openPath(path: string, imported = false, web = false) {
   unhide(relName(path))
   markUsed(relName(path))

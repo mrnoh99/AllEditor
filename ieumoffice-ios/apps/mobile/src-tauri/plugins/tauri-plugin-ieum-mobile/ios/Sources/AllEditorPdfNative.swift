@@ -30,6 +30,8 @@ enum AEPdfNative {
     static weak var webView: WKWebView?
     /// the writing screens hosted in tabs, by tab id
     static var hosts: [String: UIViewController] = [:]
+    /// waiting quick saves, by request id (answered by the suite's 'inkResult' message)
+    static var inkReplies: [String: (Bool, String) -> Void] = [:]
 
     static func post(_ body: [String: Any]) {
         guard let data = try? JSONSerialization.data(withJSONObject: body), let json = String(data: data, encoding: .utf8) else { return }
@@ -80,6 +82,10 @@ final class AENativePdfHandler: NSObject, WKScriptMessageHandler {
             vc.ribbon((m["cmd"] as? String) ?? "", m)
         case "flush":
             vc.flushForWeb()
+        case "inkResult":
+            if let req = m["req"] as? String, let cb = AEPdfNative.inkReplies.removeValue(forKey: req) {
+                cb((m["ok"] as? Bool) == true, (m["why"] as? String) ?? "")
+            }
         default: break
         }
     }
@@ -1248,14 +1254,12 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
             pages.append(["index": doc.index(for: page), "strokes": strokes])
         }
         let size = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? NSNumber)?.intValue ?? 0
-        wv.callAsyncJavaScript("return await window.__aeNativeSaveInk(rel, dir, id, size, pages)", arguments: ["rel": rel, "dir": dirName, "id": hostId, "size": size, "pages": pages], in: nil, in: .page) { [weak self] result in
+        // the writer (shim/home/home.ts) lives in the office suite's iframe, not in the app's top page: the request goes to
+        // every frame as a message and the suite answers with {action:'inkResult', req, ok, why} (AENativePdfHandler)
+        _ = wv
+        let req = UUID().uuidString
+        AEPdfNative.inkReplies[req] = { [weak self] ok, why in
             guard let self else { return }
-            var ok = false, why = ""
-            switch result {
-            case .success(let v):
-                if let d = v as? [String: Any] { ok = (d["ok"] as? Bool) == true; why = (d["error"] as? String) ?? "" } else { why = "답 없음" }
-            case .failure(let e): why = e.localizedDescription
-            }
             self.saving = false
             self.stamp = self.fileStamp()
             if ok {
@@ -1270,6 +1274,10 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
                 AEPdfNative.note("필기 화면 덧붙이기 안 됨 (\(String(why.prefix(160)))) → 전체 저장")
                 self.fullSave(done)
             }
+        }
+        AEPdfNative.post(["type": "ae-native-save-ink", "req": req, "rel": rel, "dir": dirName, "id": hostId, "size": size, "pages": pages])
+        DispatchQueue.main.asyncAfter(deadline: .now() + 60) {
+            if let cb = AEPdfNative.inkReplies.removeValue(forKey: req) { cb(false, "편집기가 답하지 않음") }
         }
     }
 
@@ -1314,6 +1322,7 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
 
 // MARK: 목차 · 양식 · 서명 · 페이지 순서 (the panels are in AllEditorPdfPanels.swift)
 
+@available(iOS 16.0, *)
 extension AEPdfNoteController {
     private func presentPanel(_ vc: UIViewController) {
         let nav = UINavigationController(rootViewController: vc)
