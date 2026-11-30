@@ -256,4 +256,12 @@ All in `AllEditorPdfNative.swift` unless noted; keep the GoodNotes layout (top b
 Device checklist for each step: open a 200 MB PDF and a small one; page through; pinch 100→400 %; write with the
 Pencil (finger must scroll); erase / lasso old strokes; save (홈) and reopen in the screen and in 편집기 (strokes in
 colour in both); 진단 정보 timings.
+- 2026-11-30, device (build 444): native screen opens a 3341-page PDF in 0.7 s; save of 107 strokes took **11 s**
+  (PDFKit whole-file write); user: strokes not sharp. Fixes: (1) **quick save** — with only ink changed, the screen
+  sends the changed pages' strokes (PDF space) to the home page (`callAsyncJavaScript` → `home.ts __aeNativeSaveInk` →
+  `pdf-append.ts __aeAppendInk`), which replaces those pages' Ink annotations (`buildAppend(..., dropInkOn)`) and
+  appends the update (`appendFileRaw`); anything else (pages, bookmarks, text marks/boxes: `structural`) still uses
+  the whole write. Test `scripts/dev/pdf/t-native-ink-save.js` (2 Ink → 4, +2.8 KB, renders). (2) **sharp ink** — each
+  page canvas's contentScaleFactor follows the PDFView zoom (`sharpen`, ≤48 MP per page) on `PDFViewScaleChanged`.
+  Device-unverified.
 

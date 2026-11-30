@@ -100,6 +100,11 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
     private var drawings: [ObjectIdentifier: PKDrawing] = [:]
     private var taken = Set<ObjectIdentifier>()
     private var dirty = false
+    /// a change the quick save cannot write (pages added, moved, turned or deleted, bookmarks, text marks, text boxes)
+    private var structural = false
+    /// the pages whose ink changed since the last save, and which page each canvas is
+    private var inkChanged = Set<ObjectIdentifier>()
+    private var canvasPage: [ObjectIdentifier: PDFPage] = [:]
     private var writing = true
     private var pencilOnly = true
     private var tool: Tool = .pen
@@ -150,6 +155,7 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
         thumbs.backgroundColor = UIColor(white: 0.12, alpha: 1)
         NotificationCenter.default.addObserver(self, selector: #selector(pageChanged), name: .PDFViewPageChanged, object: pdfView)
         NotificationCenter.default.addObserver(self, selector: #selector(selectionChanged), name: .PDFViewSelectionChanged, object: pdfView)
+        NotificationCenter.default.addObserver(self, selector: #selector(scaleChanged), name: .PDFViewScaleChanged, object: pdfView)
         NotificationCenter.default.addObserver(self, selector: #selector(annotationHit(_:)), name: .PDFViewAnnotationHit, object: pdfView)
         pdfView.isFindInteractionEnabled = true // 🔍: the system's find bar over the PDF's text
         textTap.addTarget(self, action: #selector(textTapped(_:)))
@@ -668,6 +674,8 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
         c.drawing = drawings[id] ?? takeInk(of: page)
         c.delegate = self
         canvases[id] = c
+        canvasPage[ObjectIdentifier(c)] = page
+        sharpen(c)
         return c
     }
 
@@ -676,18 +684,44 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
         let id = ObjectIdentifier(page)
         drawings[id] = c.drawing
         canvases[id] = nil
+        canvasPage[ObjectIdentifier(c)] = nil
     }
 
-    func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) { markDirty() }
+    // the pen layer drawn at the zoom the page is shown at (it was drawn at the page's own size and stretched: blurry)
+    @objc private func scaleChanged() { for c in canvases.values { sharpen(c) } }
+
+    private func sharpen(_ c: PKCanvasView) {
+        let screen = UIScreen.main.scale
+        var k = screen * max(1, pdfView.scaleFactor)
+        let area = max(1, c.bounds.width * c.bounds.height)
+        if area * k * k > 48_000_000 { k = (48_000_000 / area).squareRoot() } // at most ~48 MP per page
+        k = max(screen, k)
+        func apply(_ v: UIView) {
+            v.contentScaleFactor = k
+            v.layer.contentsScale = k
+            v.layer.rasterizationScale = k
+            for s in v.subviews { apply(s) }
+        }
+        apply(c)
+        c.setNeedsDisplay()
+    }
+
+    func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) { inkDirty(canvasView) }
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
         // a change by the user (a stroke, undo, erase, lasso); setting the page's ink at first is not one
-        if canvasView.window != nil, settled.contains(ObjectIdentifier(canvasView)) { markDirty() }
+        if canvasView.window != nil, settled.contains(ObjectIdentifier(canvasView)) { inkDirty(canvasView) }
         settled.insert(ObjectIdentifier(canvasView))
     }
     private var settled = Set<ObjectIdentifier>()
 
-    private func markDirty() {
+    private func markDirty(structural s: Bool = true) {
+        if s { structural = true }
         if !dirty { dirty = true; status.text = "저장 안 됨" }
+    }
+
+    private func inkDirty(_ canvas: PKCanvasView) {
+        if let page = canvasPage[ObjectIdentifier(canvas)] { inkChanged.insert(ObjectIdentifier(page)) }
+        markDirty(structural: false)
     }
 
     private func flushCanvases() {
@@ -778,6 +812,52 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
     private func save(_ done: @escaping (Bool) -> Void) {
         flushCanvases()
         guard dirty else { done(true); return }
+        if !structural, !inkChanged.isEmpty, let wv = AEPdfNative.webView { quickSave(wv, done); return }
+        fullSave(done)
+    }
+
+    /// pen strokes only: the changed pages' ink as an update at the end of the file (shim/home/home.ts
+    /// __aeNativeSaveInk → pdf-append.ts), a few kilobytes instead of the whole file; the whole write if that fails
+    private func quickSave(_ wv: WKWebView, _ done: @escaping (Bool) -> Void) {
+        status.text = "저장 중…"
+        let t0 = CACurrentMediaTime()
+        var pages: [[String: Any]] = []
+        for id in inkChanged {
+            guard let page = (0..<doc.pageCount).lazy.compactMap({ self.doc.page(at: $0) }).first(where: { ObjectIdentifier($0) == id }), taken.contains(id) else { continue }
+            let b = box(page)
+            var strokes: [[String: Any]] = []
+            for s in (drawings[id] ?? PKDrawing()).strokes {
+                let pts = s.path.interpolatedPoints(by: .distance(1.5)).map { $0.location.applying(s.transform) }
+                guard pts.count >= 2 else { continue }
+                var flat: [Double] = []
+                for q in pts { flat.append(Double(b.minX + q.x)); flat.append(Double(b.maxY - q.y)) }
+                let sizes = s.path.map { $0.size.width }
+                let width = max(0.5, sizes.isEmpty ? 2 : sizes.reduce(0, +) / CGFloat(sizes.count))
+                var r: CGFloat = 0, g: CGFloat = 0, bl: CGFloat = 0, a: CGFloat = 0
+                s.ink.color.getRed(&r, green: &g, blue: &bl, alpha: &a)
+                strokes.append(["pts": flat, "color": [Double(r), Double(g), Double(bl)], "width": Double(width), "marker": s.ink.inkType == .marker])
+            }
+            pages.append(["index": doc.index(for: page), "strokes": strokes])
+        }
+        let size = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? NSNumber)?.intValue ?? 0
+        wv.callAsyncJavaScript("return await window.__aeNativeSaveInk(size, pages)", arguments: ["size": size, "pages": pages], in: nil, in: .page) { [weak self] result in
+            guard let self else { return }
+            var ok = false
+            if case .success(let v) = result, let d = v as? [String: Any], (d["ok"] as? Bool) == true { ok = true }
+            if ok {
+                self.dirty = false
+                self.inkChanged.removeAll()
+                self.status.text = "저장됨"
+                AEPdfNative.note("필기 화면 저장 (덧붙이기): \(pages.count)쪽, \(Int((CACurrentMediaTime() - t0) * 1000)) ms")
+                done(true)
+            } else {
+                AEPdfNative.note("필기 화면 덧붙이기 안 됨 → 전체 저장")
+                self.fullSave(done)
+            }
+        }
+    }
+
+    private func fullSave(_ done: @escaping (Bool) -> Void) {
         status.text = "저장 중…"
         view.isUserInteractionEnabled = false
         // a moment for the label to show: the write holds the screen (PDFKit is not to be written while it draws)
@@ -801,7 +881,7 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
             // the strokes stay the canvases' (drawn once, still erasable): out of the pages again
             for (page, a) in added { page.removeAnnotation(a) }
             view.isUserInteractionEnabled = true
-            if ok { dirty = false; status.text = "저장됨" } else { status.text = "저장 실패" }
+            if ok { dirty = false; structural = false; inkChanged.removeAll(); status.text = "저장됨" } else { status.text = "저장 실패" }
             AEPdfNative.note("필기 화면 저장: \(added.count)획, 쓰기 \(Int((tw - t0) * 1000)) ms · 바꾸기 \(Int((CACurrentMediaTime() - tw) * 1000)) ms")
             if !ok {
                 let alert = UIAlertController(title: "저장하지 못했습니다", message: "다시 시도하거나 편집기에서 저장해 보세요.", preferredStyle: .alert)
