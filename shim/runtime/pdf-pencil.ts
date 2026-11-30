@@ -381,7 +381,9 @@ function sendInkState() {
     const fe = window.frameElement as HTMLElement | null
     const shown = !document.hidden && (!fe || (!fe.hidden && fe.offsetParent !== null))
     const sc = document.querySelector('.pdf-scroll')
-    if (shown && sc && inkArmed() && !hlOn && !eraserOn && !lassoOn && !readMode && !(window as any).__aeZoomOpen?.()) {
+    // a dialog, menu or the zoom pad over the pages: the app draws nothing there
+    const covered = !!document.querySelector('.pdf-modal-mask, [role="dialog"], .ae-pop, .ae-palette, .ae-pick-ask, .ae-zoom-panel')
+    if (shown && sc && !covered && inkArmed() && !hlOn && !eraserOn && !lassoOn && !readMode) {
       const r = sc.getBoundingClientRect()
       let x = r.left, y = r.top
       // the editor's frame inside the home page's: their offsets, up to a page this one cannot see into
@@ -392,6 +394,8 @@ function sendInkState() {
     }
   } catch {}
   const s = JSON.stringify(msg)
+  // the home page turns it off when the tab changes: a tab shown again says its state anew
+  if (!msg.on) { if (inkSent && inkSent !== s) { inkSent = s; try { h.postMessage(msg) } catch {} } else inkSent = s; return }
   if (s === inkSent) return
   inkSent = s
   try { h.postMessage(msg) } catch {}
