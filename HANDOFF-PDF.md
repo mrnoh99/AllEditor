@@ -280,4 +280,5 @@ colour in both); 진단 정보 timings.
   - home.ts no longer opens PDFs full screen; it only provides `__aeNativeSaveInk` and activates home on 'home'.
   - mock: `AEFiles/openPdfNative` answers ok; test `scripts/dev/pdf/t-native-host.js` (rect 360→34 with AI
     toggle, editor reload). Swift unverified until CI (merge) and the device.
-
+- 2026-11-30, user on the native screen (build ≥ 444): "이전에 비해서는 매우 빨라졌고 화면의 혼란도 없다" — the
+  native direction confirmed on the device.
