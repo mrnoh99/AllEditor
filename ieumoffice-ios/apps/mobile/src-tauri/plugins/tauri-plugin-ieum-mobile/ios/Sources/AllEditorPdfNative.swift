@@ -500,7 +500,8 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
             let red = UIColor(red: 0.86, green: 0.22, blue: 0.18, alpha: 1)
             switch kind {
             case "underline": if hasSelection { markSelection(.underline, UIColor(red: 0.16, green: 0.42, blue: 1, alpha: 1)) } else { choose(.select) }
-            case "squiggly": if hasSelection { markSelection(.squiggly, red) } else { choose(.select) }
+            // PDFKit has no squiggly subtype: a red underline stands in for the ribbon's 물결 밑줄
+            case "squiggly": if hasSelection { markSelection(.underline, red) } else { choose(.select) }
             case "strikeout": if hasSelection { markSelection(.strikeOut, red) } else { choose(.select) }
             default: if hasSelection { markSelection(.highlight, UIColor(red: 1, green: 0.85, blue: 0.2, alpha: 0.5)) } else { choose(.marker) }
             }

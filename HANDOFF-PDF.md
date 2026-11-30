@@ -397,7 +397,7 @@ a MutationObserver on `[role=dialog], .modal, .popover` in the frame).
   - Swift (`AllEditorPdfNative.swift`): `AENativePdfHandler` cases `ribbon` → `setRibbonHosted` (second bar and ✨ hidden,
     `toolsHeight` 0) and `cmd` → `ribbon(cmd, m)` (tool / text / stop / color / width / mark / save / undo / redo);
     `reportState()` posts tool, writing, color, width (1·2·4), page, canUndo/canRedo, dirty after tool changes, page changes,
-    strokes, undo/redo and saves. Marks: with text selected they mark it, else the highlighter becomes the pen and the others
+    strokes, undo/redo and saves. Marks (PDFKit has no squiggly subtype: 물결 밑줄 is a red underline): with text selected they mark it, else the highlighter becomes the pen and the others
     switch to 글자 선택.
   - Test: `scripts/dev/pdf/t-native-ribbon.js` (24 checks, all pass); `t-native-host.js` updated (ribbon visible);
     `check-all.js` 36/37 here — the one miss ("라이선스 전문 보기", 404) is the rhwp license text that only exists after
