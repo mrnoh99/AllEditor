@@ -12,9 +12,12 @@ const CSS = `.ae-mb-back{position:fixed;inset:0;z-index:2147483000;background:rg
 .ae-mb-row button.def{background:#2b6cd4;border-color:#2b6cd4;color:#fff}
 @media (prefers-color-scheme:dark){.ae-mb{background:#2c2c2e;color:#f2f2f7}}`
 
+import { note } from './diag'
+
 export interface MessageBoxOptions { message?: string; detail?: string; buttons?: string[]; defaultId?: number; cancelId?: number; checkboxLabel?: string; checkboxChecked?: boolean; title?: string }
 
 export function showMessageBoxCard(o: MessageBoxOptions): Promise<{ response: number; checkboxChecked: boolean }> {
+  try { note(`질문 상자: ${(o.message || o.title || '').slice(0, 90)} / ${(o.detail ?? '').slice(0, 120)} / 단추: ${(o.buttons ?? []).join(' | ')}`) } catch {}
   const buttons = o.buttons?.length ? o.buttons : ['OK']
   const def = o.defaultId ?? 0
   // Electron: without cancelId, a button named Cancel/No answers Esc, else 0

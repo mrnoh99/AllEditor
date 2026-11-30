@@ -166,7 +166,9 @@ function placeNativeGroup() {
 }
 
 // ---- web commands (HANDOFF-PDF §9.4): the screen's ink goes into the file before the editor runs a command ----
-const DIALOGS = '.pdf-modal-mask, [role="dialog"], [aria-modal="true"]'
+// (.ae-mb-back: the editors' choice cards, message-box.ts — role alertdialog; the screen stood over them and the page behind
+// was black, so the ribbon looked gone while the editor waited for an answer)
+const DIALOGS = '.pdf-modal-mask, .ae-mb-back, [role="dialog"], [role="alertdialog"], [aria-modal="true"]'
 let nativeDirty = false // the screen has unsaved work (state message)
 let webStale = false // the screen saved since the editor read the file
 let flushWaiter: ((ok: boolean) => void) | null = null
