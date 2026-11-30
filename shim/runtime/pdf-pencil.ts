@@ -100,12 +100,14 @@ html:not([data-device='phone']) #ae-pen,html:not([data-device='phone']) #ae-hl,h
 .ae-q-sep{width:1px;height:24px;background:rgba(128,128,128,.3);margin:0 2px}
 html.ae-reading .ae-rb-stop{color:#ff3b30}
 .ae-zoom-box{position:fixed;z-index:1320;border:2px solid #0a84ff;border-radius:4px;background:rgba(10,132,255,.05);touch-action:none;cursor:move}
-.ae-zoom-panel{position:fixed;left:0;right:0;bottom:0;z-index:1500;height:min(40vh,360px);display:flex;flex-direction:column;
+.ae-zoom-panel{position:fixed;left:0;right:0;bottom:0;z-index:1500;display:flex;flex-direction:column;
   background:var(--chrome-bg,var(--surface,#f2f2f7));border-top:1px solid rgba(128,128,128,.35);box-shadow:0 -6px 24px rgba(0,0,0,.15)}
 .ae-zoom-bar{display:flex;align-items:center;gap:6px;padding:6px 10px}
 .ae-zoom-bar button{min-width:40px;height:36px;border-radius:9px;border:1px solid rgba(128,128,128,.3);background:none;color:inherit;font-size:17px}
 .ae-zoom-bar .gap{flex:1}
-.ae-zoom-pad{flex:1;margin:0 10px 10px;background:#fff;border-radius:6px;touch-action:none;position:relative;overflow:hidden}
+.ae-insert-hint{position:fixed;left:50%;top:calc(env(safe-area-inset-top,0px) + 150px);transform:translateX(-50%);z-index:1400;padding:8px 14px;border-radius:10px;background:rgba(10,132,255,.95);color:#fff;font-size:14px;pointer-events:none;box-shadow:0 4px 14px rgba(0,0,0,.2)}
+.ae-zoom-grip{position:absolute;right:-11px;bottom:-11px;width:22px;height:22px;border-radius:11px;background:#0a84ff;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.3);cursor:nwse-resize;touch-action:none}
+.ae-zoom-pad{flex:none;height:300px;margin:0 10px 10px;background:#fff;border-radius:6px;touch-action:none;position:relative;overflow:hidden}
 .ae-zoom-pad canvas{position:absolute;inset:0;width:100%;height:100%}
 .ae-pop-sep{height:1px;margin:4px 6px;background:rgba(128,128,128,.3)}
 html.ae-erasing .pdf-scroll{cursor:cell}
@@ -367,7 +369,9 @@ function flushInk(): number {
 let nativeFails = 0
 ;(window as any).__aeNativePage = (pageIndex: number, width: number): string | null => {
   if (nativeFails >= 2 || !bigDoc()) return null
-  return devicePageUrl(docPath(), pageIndex, width)
+  // at most 1800 pixels across (about what a scanned page holds): a zoomed page asked for 2600+ (≈40 MB each once
+  // decoded), and with a few of those the iPad's web view painted the pages late, dark for a moment
+  return devicePageUrl(docPath(), pageIndex, Math.min(width, 1800))
 }
 ;(window as any).__aeNativePageFailed = () => { nativeFails++ }
 // the stroke being written is drawn by the iPad itself (AllEditorInk.swift, message "aeInk"): where the pages are on
@@ -382,7 +386,7 @@ function sendInkState() {
     const shown = !document.hidden && (!fe || (!fe.hidden && fe.offsetParent !== null))
     const sc = document.querySelector('.pdf-scroll')
     // a dialog, menu or the zoom pad over the pages: the app draws nothing there
-    const covered = !!document.querySelector('.pdf-modal-mask, [role="dialog"], .ae-pop, .ae-palette, .ae-pick-ask, .ae-zoom-panel')
+    const covered = !!document.querySelector('.pdf-modal-mask, [role="dialog"], .ae-pop, .ae-palette, .ae-pick-ask, .ae-zoom-panel, .pdf-inserting-text')
     if (shown && sc && !covered && inkArmed() && !hlOn && !eraserOn && !lassoOn && !readMode) {
       const r = sc.getBoundingClientRect()
       let x = r.left, y = r.top
@@ -419,6 +423,39 @@ window.addEventListener('pointerup', (e) => { if (held.length && e.pointerType =
 // a short pen stroke ends as a click on the page, which the editor answered with its page click (finding a saved mark
 // under it, selecting): 0.4 s on a 200 MB PDF after every short stroke (진단 정보). A click right after the pen lifted
 // from the drawing layer is the stroke's, not a click
+// 텍스트 넣기: after the text is typed, the editor waits for a click on the page to put it there (on a computer the
+// text follows the mouse). On the iPad nothing showed that, and a Pencil tap was taken as a pen stroke. While it
+// waits, a hint says so, and a tap of the Pencil or a finger on a page puts the text at that point
+const inserting = () => !!document.querySelector('.pdf-inserting-text')
+let insertDown: { id: number; x: number; y: number } | null = null
+let insertedAt = 0
+for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'] as const) {
+  window.addEventListener(type, (e) => {
+    if (e.pointerType === 'mouse' || !inserting()) { insertDown = null; return }
+    const t = e.target as Element | null
+    const page = t?.closest?.<HTMLElement>('.pdf-page')
+    if (!page || t!.closest('button, input, textarea, select, a, [contenteditable=true]')) return
+    e.stopImmediatePropagation()
+    if (type === 'pointerdown') { insertDown = { id: e.pointerId, x: e.clientX, y: e.clientY }; return }
+    if (!insertDown || insertDown.id !== e.pointerId) return
+    if (type === 'pointermove') { if (Math.hypot(e.clientX - insertDown.x, e.clientY - insertDown.y) > 12) insertDown = null; return }
+    const at = insertDown; insertDown = null
+    if (type !== 'pointerup') return
+    insertedAt = performance.now()
+    page.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: at.x, clientY: at.y, view: window }))
+  }, true)
+}
+window.addEventListener('click', (e) => { if (e.isTrusted && performance.now() - insertedAt < 500) { e.stopImmediatePropagation(); e.preventDefault() } }, true)
+let insertHint: HTMLElement | null = null
+function showInsertHint() {
+  const on = inserting()
+  if (on && !insertHint) {
+    insertHint = document.createElement('div'); insertHint.className = 'ae-insert-hint'
+    insertHint.textContent = KO() ? '글을 넣을 곳을 펜이나 손가락으로 탭하세요' : 'Tap where the text goes'
+    document.body.append(insertHint)
+  } else if (!on && insertHint) { insertHint.remove(); insertHint = null }
+}
+setInterval(showInsertHint, 300)
 let penUpAt = 0
 window.addEventListener('pointerup', (e) => { if (e.pointerType === 'pen' && (e.target as Element | null)?.closest?.('.pdf-draw-active')) penUpAt = performance.now() }, true)
 for (const type of ['click', 'dblclick'] as const) {
@@ -875,7 +912,12 @@ export function installPdfPencil() {
         x.title = KO() ? nm[0] : nm[1]; x.setAttribute('aria-label', x.title)
         x.innerHTML = `<i style="background:${css(c.rgb)}"></i>`
         x.addEventListener('mousedown', (e) => e.preventDefault())
-        x.onclick = () => { g.__aeSetDrawColor?.(c.rgb); toPen() }
+        x.onclick = () => {
+          g.__aeSetDrawColor?.(c.rgb); toPen()
+          // the ring moves with the touch: the editor takes the new color only on its next render
+          for (const y of q.querySelectorAll('.ae-q-color')) y.classList.toggle('active', y === x)
+          setTimeout(placeRibbon, 80)
+        }
         q.append(x)
       }
       return q
@@ -1120,9 +1162,11 @@ export function installPdfPencil() {
   }
 
   // ---- 확대 쓰기 (GoodNotes' zoom window): a box on the page and, at the bottom of the screen, that part of the page
-  // magnified; what the Pencil writes in the magnified pad goes into the box, small, as strokes of the pen layer. ← →
-  // move the box along the line, ↵ starts the next line at the left margin; writing near the pad's right edge moves
-  // it on by itself ----
+  // magnified; what the Pencil writes in the magnified pad goes into the box, small, as strokes of the pen layer.
+  // The pad shows the box at one scale across and down (the page keeps its proportions) and a stroke lands exactly
+  // where it was written. The box is dragged to move it and by its corner to make it bigger or smaller (smaller =
+  // more magnified); − / + and a two-finger pinch on the pad do the same. ← → move the box along the line, ↵ starts
+  // the next line at the left margin; writing near the pad's right edge moves it on by itself ----
   {
     const g = window as any
     let box: HTMLElement | null = null, panel: HTMLElement | null = null, pad: HTMLElement | null = null
@@ -1137,43 +1181,88 @@ export function installPdfPencil() {
       const r = pe.getBoundingClientRect()
       return { left: r.left + at.fx * r.width, top: r.top + at.fy * r.height, width: at.fw * r.width, height: at.fh * r.height, page: r }
     }
+    /** the pad's picture of the box: one scale s for both directions, the box at (ox, oy) in the pad */
+    const fit = () => {
+      const r = boxRect(); if (!r || !pad) return null
+      const pw = pad.clientWidth, ph = pad.clientHeight
+      const s = Math.min(pw / r.width, ph / r.height)
+      return { r, pw, ph, s, ox: 0, oy: (ph - r.height * s) / 2 }
+    }
+    /** the pad's height follows the box's shape (within limits), so the magnified box fills it */
+    const fitPanel = () => {
+      const r = boxRect(); if (!r || !pad) return
+      const pw = pad.clientWidth || innerWidth - 20
+      const want = pw * (r.height / r.width)
+      pad.style.height = `${Math.round(Math.min(Math.max(want, 90), innerHeight * 0.5))}px`
+    }
     const place = () => {
       const r = boxRect(); if (!r || !box) return
       Object.assign(box.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` })
       drawPad()
     }
+    const pagePicture = (pe: HTMLElement | null): { el: CanvasImageSource; w: number; h: number } | null => {
+      if (!pe) return null
+      const img = pe.querySelector<HTMLImageElement>('img.ae-native-page')
+      if (img && img.complete && img.naturalWidth && img.offsetParent !== null && getComputedStyle(img).display !== 'none') return { el: img, w: img.naturalWidth, h: img.naturalHeight }
+      const c = pe.querySelector<HTMLCanvasElement>('canvas:not(.ae-pen-layer)')
+      if (c && c.width) return { el: c, w: c.width, h: c.height }
+      return null
+    }
     /** the pad: the page under the box, magnified, and the strokes written into it that are still waiting */
     const drawPad = () => {
       if (!pad || !bg || !ink || !at) return
-      const r = boxRect(); if (!r) return
-      const dpr = window.devicePixelRatio || 1, pw = pad.clientWidth, ph = pad.clientHeight
+      const f = fit(); if (!f) return
+      const { r, pw, ph, s, ox, oy } = f
+      const dpr = window.devicePixelRatio || 1
       for (const c of [bg, ink]) { c.width = Math.round(pw * dpr); c.height = Math.round(ph * dpr) }
-      const ctx = bg.getContext('2d')!; ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, pw, ph)
-      const pc = pageEl(at.origIdx)?.querySelector('canvas') as HTMLCanvasElement | null
-      if (pc && pc.width) {
-        const kx = pc.width / r.page.width, ky = pc.height / r.page.height
-        try { ctx.drawImage(pc, (r.left - r.page.left) * kx, (r.top - r.page.top) * ky, r.width * kx, r.height * ky, 0, 0, pw, ph) } catch {}
+      const ctx = bg.getContext('2d')!; ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+      ctx.fillStyle = '#d9d9de'; ctx.fillRect(0, 0, pw, ph)
+      ctx.fillStyle = '#fff'; ctx.fillRect(ox, oy, r.width * s, r.height * s)
+      const pic = pagePicture(pageEl(at.origIdx))
+      if (pic) {
+        const kx = pic.w / r.page.width, ky = pic.h / r.page.height
+        try { ctx.drawImage(pic.el, (r.left - r.page.left) * kx, (r.top - r.page.top) * ky, r.width * kx, r.height * ky, ox, oy, r.width * s, r.height * s) } catch {}
       }
-      const k = pw / r.width, ic = ink.getContext('2d')!; ic.setTransform(dpr, 0, 0, dpr, 0, 0); ic.clearRect(0, 0, pw, ph)
+      const ic = ink.getContext('2d')!; ic.setTransform(dpr, 0, 0, dpr, 0, 0); ic.clearRect(0, 0, pw, ph)
+      ic.save(); ic.beginPath(); ic.rect(ox, oy, r.width * s, r.height * s); ic.clip()
       ic.lineCap = 'round'; ic.lineJoin = 'round'
       const zoom = Number(g.__aePdfZoom?.()) || 1
       for (const st of penWaiting) {
         if (st.origIdx !== at.origIdx) continue
         const pts = g.__aePenToScreen?.(st.origIdx, st.path) as number[] | null
         if (!pts) continue
-        ic.strokeStyle = css(st.color); ic.lineWidth = Math.max(0.5, st.width * zoom * k)
+        ic.strokeStyle = css(st.color); ic.lineWidth = Math.max(0.5, st.width * zoom * s)
         ic.beginPath()
-        for (let i = 0; i + 1 < pts.length; i += 2) { const x = (pts[i]! - r.left) * k, y = (pts[i + 1]! - r.top) * k; i ? ic.lineTo(x, y) : ic.moveTo(x, y) }
+        for (let i = 0; i + 1 < pts.length; i += 2) { const x = ox + (pts[i]! - r.left) * s, y = oy + (pts[i + 1]! - r.top) * s; i ? ic.lineTo(x, y) : ic.moveTo(x, y) }
         ic.stroke()
       }
+      ic.restore()
+    }
+    const clampBox = () => {
+      if (!at) return
+      at.fw = Math.min(Math.max(at.fw, 0.06), 0.94); at.fh = Math.min(Math.max(at.fh, 0.015), 0.6)
+      at.fx = Math.min(Math.max(0, at.fx), 1 - at.fw)
+      at.fy = Math.min(Math.max(0, at.fy), 1 - at.fh)
     }
     const move = (dx: number, dy: number) => {
       if (!at) return
-      at.fx = Math.min(Math.max(0.03, at.fx + dx), 0.97 - at.fw)
-      at.fy = Math.min(Math.max(0.02, at.fy + dy), 0.98 - at.fh)
-      place()
+      at.fx += dx; at.fy += dy; clampBox(); place()
     }
-    const nextLine = () => { if (!at) return; at.fx = 0.08; move(0, at.fh * 0.9) }
+    /** the box k times as big (its top left stays): smaller is more magnified */
+    const resize = (k: number) => {
+      if (!at) return
+      at.fw *= k; at.fh *= k; clampBox(); fitPanel(); requestAnimationFrame(keepInSight)
+    }
+    /** the box kept in sight above the pad: the pages scroll when it would be under the pad or off the top */
+    const keepInSight = () => {
+      const r = boxRect(); if (!r || !panel) return
+      const sc = document.querySelector<HTMLElement>('.pdf-scroll'); if (!sc) return
+      const top = sc.getBoundingClientRect().top + 8, bottom = panel.getBoundingClientRect().top - 12
+      if (r.top + r.height > bottom) sc.scrollTop += r.top + r.height - bottom + 24
+      else if (r.top < top) sc.scrollTop -= top - r.top + 24
+      requestAnimationFrame(place)
+    }
+    const nextLine = () => { if (!at) return; at.fx = 0.08; move(0, at.fh * 0.9); keepInSight() }
     const open = () => {
       const cands = [...document.querySelectorAll<HTMLElement>('.pdf-page')]
       const mid = innerHeight / 2
@@ -1181,10 +1270,15 @@ export function installPdfPencil() {
       if (!page) return
       const origIdx = Number(page.dataset.page)
       const r = page.getBoundingClientRect()
-      // a box about a line high and a third of the page wide, at the left margin of the middle of the screen
-      at = { origIdx, fx: 0.08, fy: Math.min(0.85, Math.max(0.05, (mid - r.top) / r.height - 0.04)), fw: 0.34, fh: 0.34 * (r.width / r.height) * 0.42 }
+      // a box a third of the page wide at the left margin of the middle of the screen, shaped like the pad
+      const padW = innerWidth - 20, padH = Math.min(innerHeight * 0.4, 360) - 58
+      const fw = 0.34, fh = (fw * r.width * (padH / padW)) / r.height
+      at = { origIdx, fx: 0.08, fy: Math.min(0.85, Math.max(0.05, (mid - r.top) / r.height - fh / 2)), fw, fh }
+      clampBox()
       if (!inkArmed()) setInk(true)
-      box = document.createElement('div'); box.className = 'ae-zoom-box'; document.body.append(box)
+      box = document.createElement('div'); box.className = 'ae-zoom-box'
+      const grip = document.createElement('div'); grip.className = 'ae-zoom-grip'; box.append(grip)
+      document.body.append(box)
       panel = document.createElement('div'); panel.className = 'ae-zoom-panel'
       const bar = document.createElement('div'); bar.className = 'ae-zoom-bar'
       const b = (t: string, label: string, run: () => void) => { const x = document.createElement('button'); x.type = 'button'; x.textContent = t; x.title = label; x.setAttribute('aria-label', label); x.onclick = run; return x }
@@ -1193,6 +1287,8 @@ export function installPdfPencil() {
         b('↶', ko ? '실행 취소' : 'Undo', () => { g.__aePenUndo?.(false); penRedraw(); drawPad() }),
         b('↷', ko ? '다시 실행' : 'Redo', () => { g.__aePenUndo?.(true); penRedraw(); drawPad() }),
         Object.assign(document.createElement('span'), { className: 'gap' }),
+        b('−', ko ? '덜 확대' : 'Less zoom', () => resize(1.25)),
+        b('+', ko ? '더 확대' : 'More zoom', () => resize(0.8)),
         b('←', ko ? '왼쪽으로' : 'Left', () => move(-(at?.fw ?? 0) * 0.8, 0)),
         b('→', ko ? '오른쪽으로' : 'Right', () => move((at?.fw ?? 0) * 0.8, 0)),
         b('↵', ko ? '다음 줄' : 'Next line', nextLine),
@@ -1201,40 +1297,74 @@ export function installPdfPencil() {
       pad = document.createElement('div'); pad.className = 'ae-zoom-pad'
       bg = document.createElement('canvas'); ink = document.createElement('canvas'); pad.append(bg, ink)
       panel.append(bar, pad); document.body.append(panel)
-      // the box moves when dragged on the page
-      let drag: [number, number] | null = null
-      box.addEventListener('pointerdown', (e) => { e.stopPropagation(); e.preventDefault(); drag = [e.clientX, e.clientY]; try { box!.setPointerCapture(e.pointerId) } catch {} })
+      // the box moves when dragged on the page, and takes the size its corner is dragged to
+      let drag: { mode: 'move' | 'size'; x: number; y: number } | null = null
+      box.addEventListener('pointerdown', (e) => {
+        e.stopPropagation(); e.preventDefault()
+        drag = { mode: e.target === grip ? 'size' : 'move', x: e.clientX, y: e.clientY }
+        try { box!.setPointerCapture(e.pointerId) } catch {}
+      })
       box.addEventListener('pointermove', (e) => {
         if (!drag || !at) return
         const r = boxRect(); if (!r) return
-        move((e.clientX - drag[0]) / r.page.width, (e.clientY - drag[1]) / r.page.height); drag = [e.clientX, e.clientY]
+        const dx = (e.clientX - drag.x) / r.page.width, dy = (e.clientY - drag.y) / r.page.height
+        drag.x = e.clientX; drag.y = e.clientY
+        if (drag.mode === 'move') { move(dx, dy); return }
+        at.fw += dx; at.fh += dy; clampBox(); fitPanel(); place()
       })
-      box.addEventListener('pointerup', () => { drag = null })
+      const endDrag = () => { if (drag) requestAnimationFrame(keepInSight); drag = null }
+      box.addEventListener('pointerup', endDrag); box.addEventListener('pointercancel', endDrag)
       pad.addEventListener('pointerdown', onPad); pad.addEventListener('pointermove', onPad)
       pad.addEventListener('pointerup', onPad); pad.addEventListener('pointercancel', onPad)
-      place()
+      fitPanel()
+      requestAnimationFrame(keepInSight)
       document.querySelector('.ae-rb-zoom')?.classList.add('active')
     }
     function close() {
       flushInk()
-      box?.remove(); panel?.remove(); box = panel = pad = bg = ink = null; at = null; cur = null
+      box?.remove(); panel?.remove(); box = panel = pad = bg = ink = null; at = null; cur = null; fingers.clear()
       document.querySelector('.ae-rb-zoom')?.classList.remove('active')
+    }
+    // two fingers pinching on the pad: the box gets smaller (more magnified) or bigger
+    const fingers = new Map<number, [number, number]>()
+    let pinchFrom = 0, pinchBox: [number, number] | null = null
+    const spread = () => { const v = [...fingers.values()]; return v.length < 2 ? 0 : Math.hypot(v[0]![0] - v[1]![0], v[0]![1] - v[1]![1]) }
+    function onFinger(e: PointerEvent) {
+      e.preventDefault(); e.stopPropagation()
+      if (e.type === 'pointerdown') { fingers.set(e.pointerId, [e.clientX, e.clientY]); if (fingers.size === 2 && at) { pinchFrom = spread(); pinchBox = [at.fw, at.fh] } return }
+      if (!fingers.has(e.pointerId)) return
+      if (e.type === 'pointermove') {
+        fingers.set(e.pointerId, [e.clientX, e.clientY])
+        if (fingers.size === 2 && pinchFrom > 0 && pinchBox && at) {
+          const k = pinchFrom / Math.max(1, spread())
+          at.fw = pinchBox[0] * k; at.fh = pinchBox[1] * k; clampBox(); place()
+        }
+        return
+      }
+      fingers.delete(e.pointerId)
+      if (fingers.size < 2 && pinchBox) { pinchBox = null; pinchFrom = 0; fitPanel(); requestAnimationFrame(keepInSight) }
     }
     /** the Pencil (or, before any Pencil, a finger) writing in the pad: its points, mapped into the box, make a stroke */
     function onPad(e: PointerEvent) {
       if (!pad || !ink || !at) return
-      if (e.pointerType === 'touch' && document.documentElement.classList.contains('ae-pencil')) return
+      if (e.pointerType === 'touch' && (document.documentElement.classList.contains('ae-pencil') || fingers.size || (cur && e.pointerId !== cur.id && e.type === 'pointerdown'))) {
+        if (cur && e.type === 'pointerdown' && !document.documentElement.classList.contains('ae-pencil')) {
+          // a second finger before any Pencil: a pinch, not writing
+          fingers.set(cur.id, [cur.pts[cur.pts.length - 2]!, cur.pts[cur.pts.length - 1]!]); cur = null; drawPad()
+        }
+        onFinger(e); return
+      }
       e.preventDefault(); e.stopPropagation()
-      const pr = pad.getBoundingClientRect(), r = boxRect(); if (!r) return
-      const k = r.width / pr.width
-      const toPage = (x: number, y: number) => [r.left + (x - pr.left) * k, r.top + (y - pr.top) * k]
+      const pr = pad.getBoundingClientRect(), f = fit(); if (!f) return
+      const { r, s, ox, oy } = f
+      const toPage = (x: number, y: number) => [r.left + (x - pr.left - ox) / s, r.top + (y - pr.top - oy) / s]
       if (e.type === 'pointerdown') { cur = { id: e.pointerId, pts: [e.clientX, e.clientY] }; try { pad.setPointerCapture(e.pointerId) } catch {} ; clearTimeout(heldTimer); heldTimer = 0; lastPen = Date.now(); return }
       if (!cur || e.pointerId !== cur.id) return
       if (e.type === 'pointermove') {
         const ic = ink.getContext('2d')!, c = (() => { try { return g.__aeDrawColor?.() } catch { return null } })() ?? [0, 0, 0]
         const zoom = Number(g.__aePdfZoom?.()) || 1
         ic.strokeStyle = css(c); ic.lineCap = 'round'; ic.lineJoin = 'round'
-        ic.lineWidth = Math.max(0.5, (Number(g.__aePenWidth) || 2) * (Number(g.__aePenScale?.()) || 1) * zoom / k)
+        ic.lineWidth = Math.max(0.5, (Number(g.__aePenWidth) || 2) * (Number(g.__aePenScale?.()) || 1) * zoom * s)
         const evs = (e as any).getCoalescedEvents?.() ?? []
         ic.beginPath(); ic.moveTo(cur.pts[cur.pts.length - 2]! - pr.left, cur.pts[cur.pts.length - 1]! - pr.top)
         for (const q of evs.length ? evs : [e]) { cur.pts.push(q.clientX, q.clientY); ic.lineTo(q.clientX - pr.left, q.clientY - pr.top) }
@@ -1253,9 +1383,9 @@ export function installPdfPencil() {
         penRedraw()
         clearTimeout(heldTimer); heldTimer = window.setTimeout(flushInk, PEN_IDLE_MS)
       }
-      // writing reached the pad's right edge: the box moves on along the line (or to the next one)
-      const lastX = st.pts[st.pts.length - 2]! - pr.left
-      if (lastX > pr.width * 0.8) {
+      // writing reached the right edge of the magnified box: the box moves on along the line (or to the next one)
+      const lastX = st.pts[st.pts.length - 2]! - pr.left - ox
+      if (lastX > r.width * s * 0.8) {
         if (at.fx + at.fw * 1.5 > 0.97) nextLine(); else move(at.fw * 0.6, 0)
       } else drawPad()
     }
@@ -1263,7 +1393,7 @@ export function installPdfPencil() {
     g.__aeZoomToggle = () => (panel ? close() : open())
     g.__aeZoomClose = () => { if (panel) close() }
     addEventListener('scroll', () => { if (panel) requestAnimationFrame(place) }, true)
-    addEventListener('resize', () => { if (panel) requestAnimationFrame(place) })
+    addEventListener('resize', () => { if (panel) { fitPanel(); requestAnimationFrame(place) } })
   }
 
   // ---- 올가미 ----
