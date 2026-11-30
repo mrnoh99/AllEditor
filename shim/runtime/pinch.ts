@@ -12,9 +12,14 @@ export function installPinchZoom(doc: Document = document) {
   // used to redraw every page and the whole editor on the way (0.4 s each on an iPad with a big PDF)
   let pdfPinch: { el: HTMLElement; start: number; total: number; x: number; y: number } | null = null
   const pdfRows = () => (doc.querySelector('.pdf-row')?.parentElement as HTMLElement | null) ?? null
+  // native pages (native-pages.ts) are only scaled while this says so, and laid out anew once it stops: the fingers
+  // moving, and a moment after (the editor lays the pages out at the new zoom)
+  let pinchEndAt = 0
+  ;((doc.defaultView ?? window) as any).__aePinching = () => !!pdfPinch || performance.now() - pinchEndAt < 450
   const endPdfPinch = () => {
     const p = pdfPinch; pdfPinch = null
     if (!p) return
+    pinchEndAt = performance.now()
     p.el.style.transform = ''; p.el.style.transformOrigin = ''; p.el.style.willChange = ''
     const g = (doc.defaultView ?? window) as any
     const cur = Number(g.__aePdfZoom?.()) || 1

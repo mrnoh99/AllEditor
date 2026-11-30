@@ -533,7 +533,7 @@ function reopenReleased(t: Tab) {
 }
 function activate(id: string) {
   // another tab: the app's own drawing of the pen stroke stops until that tab's PDF editor (if it is one) says otherwise
-  if (active !== id) { try { (window as any).webkit?.messageHandlers?.aeInk?.postMessage({ on: false }) } catch {} }
+  if (active !== id) { try { (window as any).webkit?.messageHandlers?.aeInk?.postMessage({ on: false }); (window as any).webkit?.messageHandlers?.aePages?.postMessage({ on: false }) } catch {} }
   active = id
   { const t = tabs.find((x) => x.id === id); if (t) reopenReleased(t) }
   if (!onPhone()) setTimeout(() => void releaseHiddenBig(id), 1500)

@@ -1,0 +1,94 @@
+# HANDOFF-PDF — the PDF editor on iPad (Apple Pencil, big PDFs, GoodNotes parity)
+
+For an agent continuing this work cold. Read `HANDOFF.md` §0 first (project, rules), then this file.
+The user writes Korean: **reply in Korean**, short, results first, and say plainly what was verified only in the
+Chromium mock and what on a real iPad. Merge to `main` only when the user says so (병합해라 / main에 merge 해라);
+never open PRs; after a merge, check CI (~14 min later: ieum-ios, xcode-open, Web app check).
+
+## 1. Where things are
+
+| What | File |
+|---|---|
+| Engine edits (exact find/replace pairs applied to `.upstream-ieum` at build time; never commit `.upstream-ieum`) | `scripts/build-web.mjs` `SOURCE_EDITS` |
+| Pencil, pen layer, ribbon tools, lasso, zoom writing, shapes, text in place, native page pictures (JS side) | `shim/runtime/pdf-pencil.ts` |
+| Appended (incremental) PDF save, xref cache, read-ahead | `shim/runtime/pdf-append.ts` |
+| Big-file (>30 MB) range reads, `devicePageUrl` | `shim/runtime/fs.ts` |
+| Pinch zoom (CSS transform while moving, one `__aeZoomTo` at the end) | `shim/runtime/pinch.ts` |
+| Diagnostics (설정 › 진단 정보) — `note()` | `shim/runtime/diag.ts` |
+| Native live ink (in-progress stroke drawn by UIKit) | `ieumoffice-ios/.../ios/Sources/AllEditorInk.swift` |
+| Native page pictures (PDFKit → JPEG, crop, thumbnail) | `ieumoffice-ios/.../ios/Sources/AllEditorPages.swift` |
+| office:// endpoints (`AEFiles/pageImage`, `appendFileRaw`, …) | `ieumoffice-ios/apps/mobile/src-tauri/src/office.rs` |
+| Native pages view (stage plan §4) | `ieumoffice-ios/.../ios/Sources/AllEditorPagesView.swift`, `shim/runtime/native-pages.ts` |
+| Mock of the native side for Playwright | `scripts/dev/mock-office.js` (pageImage via poppler `pdftoppm`) |
+
+(`...` = `apps/mobile/src-tauri/plugins/tauri-plugin-ieum-mobile`.)
+
+Build: `node scripts/build-web.mjs` (≈3 min; writes `www/` and `office/`, commit `office/`). Check: `node scripts/dev/check-all.js`
+(37 scenarios). Ad-hoc tests: Playwright scripts that start `scripts/dev/mock-office.js <dir>` and open `http://localhost:8766/`
+(examples in git history of this file's commits; a 200 MB test PDF can be made with any scan-like generator).
+
+## 2. What exists (all merged to main by 6e4a56e)
+
+- **Pen**: Pencil draws on a canvas pen layer (`.ae-pen-layer`), committed to the document after 10 s idle or any other
+  action (`__aeCommitInk`, one undo per stroke); 2/3-finger tap = undo/redo; native live ink (≈8 ms on device);
+  smoothing, pressure width, palm rejection, Pencil double tap (eraser) and Pro squeeze (palette).
+- **Draw and hold** → line / ellipse / rectangle / triangle / polygon (`recognize()` in pdf-pencil.ts); highlighter → straight line
+  (DrawLayer.tsx patch, `__aeRecognize`); native ink layer cleared by message `{clear:true}`.
+- **Lasso**: move, resize (corner), rotate (top handle), recolor, copy → tap → paste, duplicate, delete
+  (App.tsx `__aeLassoSelect/Move/Transform/Copy/Paste`).
+- **Zoom writing** (확대 쓰기): box on the page + pad, uniform scale, resizable, pinch in pad.
+- **Text in place**: 텍스트 넣기 / 추가 › 텍스트 상자 → tap → type → 완료 (App.tsx `__aeTextAt`).
+- **Ribbon** in GoodNotes order (pen + widths/colors, eraser, highlighter, shapes, lasso, zoom writing, 쓰기 끄기, 추가 ▾).
+- **Big PDFs** (>30 MB, `__aeBigDoc`): pdf.js range loading (64 KB chunks); pages drawn by PDFKit as JPEG
+  (`__aeNativePage`, ≤1800 px), small 360 px picture first, neighbours prefetched, thumbnails kept (60), canvases released;
+  zoomed: on-screen part re-rendered sharp (crop) after the pages stop (`updateDetail`); appended saves (only the change is
+  written, xref cached, read ahead ~4 s after open).
+- **Measured on device (build 398)**: pen latency ≈8 ms; appended save 260 KB in 521 ms; first page draw 1.2–4.2 s and
+  first-save xref read 7.5 s (both addressed later, **not yet re-measured**).
+
+## 3. Known limits
+
+The pages are drawn inside the web view (img/canvas in a WKWebView iframe). Fast flicks and zooms can lag behind
+GoodNotes, which draws PDFs natively with tiles. → §4.
+
+## 4. PLAN: native pages (user approved stage 1 on 2026-11-30)
+
+Goal: page pictures, and later scrolling/zoom, done by UIKit/PDFKit like GoodNotes; the web keeps ink, annotations,
+text layer, lasso, menus, AI.
+
+- **Stage 1 — native page view under the web content (scrolling stays in the web).**
+  WebKit on iOS backs an `overflow:auto` element (`.pdf-scroll`) with a native `UIScrollView` (WKChildScrollView).
+  The JS (`native-pages.ts`) sends `aePages` messages: the scroller's rect (top-window CSS px), its scroll size, the doc
+  key, and the pages near the viewport in *scroll-content* coordinates. Swift (`AllEditorPagesView.swift`) finds that
+  UIScrollView in the web view, inserts a non-interactive container at the back of it, and puts one tiled view
+  (CATiledLayer drawing the PDFPage, a thumbnail under it) per listed page. Because the container lives inside the
+  scroll view, it scrolls with zero lag and no JS per frame. Native answers `ae-pages` {mode:'embed'|'none', reason}
+  to the frames; on 'embed' the JS hides the web page pictures (`html.ae-native-pages .pdf-page.ae-nshown`) and makes
+  those pages transparent. If no scroll view matches, mode 'none': the web keeps drawing (nothing breaks).
+  Pinch: while `__aePinching()` the native views are scaled with a transform; on release they are re-laid (tiles redraw
+  over the thumbnail). Excluded pages (web draws them): unsaved rotation (`data-ae-rot`), form widgets
+  (`data-ae-no-native`), night mode. Off switch: `localStorage['alleditor.nativePages']='0'`.
+- **Stage 2 — native scrolling/zoom**: hand finger pan/pinch to a native scroll view and drive the web scroller from it.
+- **Stage 3 — stop web page rendering** for natively shown pages (no pdf.js/img work), less memory and battery.
+
+### Status
+- **Stage 1: written, mock-verified (JS side only), device unverified.** Files: `AllEditorPagesView.swift` (new: `AENativePages`,
+  `AEPageCell`, `AETiledPageView`, `AEFastTiledLayer`; installed in `AllEditorOfficePlugin.load`), `AllEditorPages.swift`
+  (`AEPageDocs.current(key:)`, `aeDrawPage`), `shim/runtime/native-pages.ts` (new; installed in `start.ts` for the pdf app),
+  `pinch.ts` (`__aePinching`, true until 450 ms after a pinch), `home.ts` (aePages off on tab change), `pdf-pencil.ts`
+  (no crop overlay on natively drawn pages), `build-web.mjs` PdfPage pairs (`data-ae-rot`, `data-ae-no-native`).
+- How to check on the iPad (설정 › 진단 정보): `기기 페이지: 기기가 그림` = stage 1 active; `기기 페이지: 웹이 그림 (reason)` =
+  fallback (reason from Swift: `no native scroll view for the pages`, `the document is not open on the device yet`, `off`).
+- Open questions to settle on the device (each has a fallback or a switch):
+  1. Does WebKit give `.pdf-scroll` (inside the PDF iframe) its own UIScrollView? If not → 'none', the web draws (as before).
+     Then the alternative is an overlay behind a transparent web view, driven by scroll positions from JS (lags a frame).
+  2. Does the gray area between pages stay (it is the scroller's background, expected under our container)?
+  3. Is our container always behind WebKit's content (zPosition −1000)? If ink/annotations vanish under pages → this.
+  4. Tile drawing speed of scanned pages (each 512 px tile draws the page clipped; PDFKit caches decoded images).
+  5. Switch off without a build: in Safari Web Inspector `localStorage.setItem('alleditor.nativePages','0')`.
+
+## 5. Log (newest last)
+- 2026-11-30: HANDOFF-PDF written; stage 1 started.
+- 2026-11-30: stage 1 code done (see Status). Mock test (Playwright with a stub `webkit.messageHandlers.aePages`): message
+  coordinates equal the pages' real positions; a 60 px scroll sends nothing; long scroll / zoom re-send; 'embed' hides the
+  web pictures of listed pages, 'none' restores them; check-all 37/37. Swift compiled only by CI (xcode-open on push).

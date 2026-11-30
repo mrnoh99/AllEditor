@@ -50,6 +50,7 @@ public final class AllEditorOfficePlugin: Plugin, WKNavigationDelegate {
         aeInstallPencilTap(webview) // Apple Pencil double tap: pen ⇄ eraser in the PDF editor
         aeInstallLiveInk(webview) // the pen stroke being written, drawn by the iPad at once (AllEditorInk.swift)
         aeInstallDictation(webview) // 받아쓰기 by the app itself; no iPadOS shortcuts bar (AllEditorDictation.swift)
+        aeInstallNativePages(webview) // a big PDF's pages drawn by PDFKit in tiles under the web content (AllEditorPagesView.swift)
         aeSetupICloudDocuments()
     }
 
