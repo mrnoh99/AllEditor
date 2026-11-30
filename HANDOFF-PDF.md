@@ -19,15 +19,15 @@ never open PRs; after a merge, check CI (~14 min later: ieum-ios, xcode-open, We
 - §1–§6 describe the **web** PDF path (pen layer, native-page drawing under WebKit, appended saves). It still serves
   the web editor and the iPhone; don't extend it for GoodNotes parity any more — do that in the native screen.
 
-**State at hand-off**
-- main = 3497430 (native screen + search, bookmarks, text markup, text boxes, page order). CI all green on it,
-  including ieum-ios (the full app build: `AllEditorPdfNative.swift` compiles). For a failing ieum-ios later, read the
-  job log (`gh api repos/mrnoh99/AllEditor/actions/runs/{id}/jobs`, then `.../actions/jobs/{job_id}/logs`), fix,
-  commit on the branch, push, tell the user, merge only when told.
-- Nothing of the native screen has been tried on the device yet. Expect first-run issues around: overlay canvas
-  coordinates (`takeInk`/`writeInk` assume the overlay = the page's crop box, y down, rotation 0), the PDFKit whole-file
-  write time on a 200 MB file, the find bar, the tool row width on small iPads.
-- Ask the user for 진단 정보 after trying: lines `필기 화면 열기: N쪽, … ms`, `필기 화면 저장: N획, 쓰기 … ms · 바꾸기 … ms`.
+**State at hand-off (updated 2026-11-30, after the dictation / crash fix)**
+- main = 692969b (native screen hosted in the PDF tab, AI on the left). Branch `claude/great-curie-4a2rbo` is ahead
+  with c70994f (thumbs/title/highlighter), 75c0fc3 (PDF opened from memory — crash fix; one 받아쓰기), 8d75ec4
+  (bundles). Not merged: merge only when the user says so.
+- Confirmed on the device: opening 3341 pages in ~0.7 s, tabs + AI on the left. Not yet confirmed: quick-save timing
+  (`필기 화면 저장 (덧붙이기)`), the crash fix, the native listening box.
+- **Next task the user asked for: §9 — put the native screen under the 이음오피스 ribbon (one menu system).** Read §9
+  first; the user wanted it written down before work starts ("다른 에이전트가 진행할수 있도록 문서에 먼저 작성해라").
+- Ask the user for 진단 정보 after trying: lines `필기 화면 열기: N쪽, … ms`, `필기 화면 저장…`.
 
 ## 1. Where things are
 
@@ -299,3 +299,99 @@ colour in both); 진단 정보 timings.
   shows its own listening box (bottom centre, 취소 / 완료 · 넣기) and the words become a text box. Recognition
   errors with a native listener now end the native box (they used to go to the web page only).
   Test: `t-native-host.js bigw 작은.pdf` → `dictate sent: true | web box: false`.
+
+## 9. PLAN: the native screen under the 이음오피스 ribbon (user, 2026-11-30: "새로 만든 pdf 화면시스템을 이전 메뉴시스템에 integrate 할수는 없나?")
+
+Not started. Agreed in chat (the user asked for this document before any code): keep the 이음오피스 PDF editor's
+ribbon visible in the PDF tab (same look as the docs/sheets/slides/hwp tabs), lay the native writing screen
+(`AEPdfNoteController`) under it instead of over the whole tab, and make the ribbon drive the screen. The AI panel
+stays on the left. What only the web engine can do keeps running in the web engine, and the screen re-reads the file
+afterwards. GoodNotes-style speed and ink stay native.
+
+### 9.1 Where things are today
+- `shim/runtime/native-host.ts` — CSS `html.ae-native-host .app > :not(.app-main), .app-content { display:none }`
+  hides the ribbon (`.ribbon-tabs`, `.ribbon-band` > `.ribbon-body`, the quick-access row `.qa-btn`) and the pages;
+  `place()` sends `{action:'place', id, rect, visible}` each frame, rect = `.app-main` minus the `.ai-dock` strip.
+  Messages from Swift: `{type:'ae-native-pdf', action:'ai'|'editor'|'home'|'saved', id, size}`; from home.ts:
+  `ae-native-dictate`.
+- Ribbon source (read-only reference, build-time copy): `.upstream-ieum/apps/pdf/src/renderer/App.tsx`.
+  - `RIBBON_TABS` (line ~623): `home`, `annotate`, `edit`, `page`, `view` + contextual `fillForm`, `formDesign`.
+  - Sections: `ribbonTab === 'home'` (~11297), `'annotate'` (~11499), `'edit'` (~11682), `'fillForm'` (~11757),
+    `'formDesign'` (~11898), `'page'` (~12039), `'view'` (~12324).
+  - Labels are i18n keys (`t('deletePage')`, …); AllEditor's own ribbon additions (펜 ▾, 형광펜, 지우개, 올가미, 페이지
+    추가, 가져오기, 책갈피) come from `shim/runtime/pdf-pencil.ts` and the App.tsx pairs in `scripts/build-web.mjs`.
+  - Collapse: `useRibbonCollapse('genoffice-pdf-ribbon-collapsed')` (the ribbon can already fold to its tab row).
+- Swift: `AllEditorPdfNative.swift` — `AENativePdfHandler` (place/close/dictate), `AEPdfNoteController` (tools enum
+  `pen, eraser, marker, lasso, select, text`, `markSelection`, `movePage`, `importPdf`, `addBookmark`, `save`,
+  `quickSave`/`fullSave`, top row + tool row + `moreMenu`).
+- Engine rule: never change the engine packages; changes to App.tsx go through `scripts/build-web.mjs` pairs only.
+
+### 9.2 Design
+1. **Show the ribbon.** native-host.ts CSS: hide only `.app-content` (the web pages), keep `.ribbon-tabs`,
+   `.ribbon-band`, quick-access row. `place()` already measures `.app-main`, so the rect moves below the ribbon by
+   itself; re-check the rect when the ribbon folds/unfolds (the rAF loop covers it).
+2. **Slim the native bars.** New Swift flag `ribbonHosted` (set from openPdfNative args `ribbon: true`, sent by
+   native-host.ts): hide the tool row (tools/colors/widths come from the ribbon) and the parts of the top row the
+   ribbon repeats (AI, share, bookmark, ⋯ page items); keep ▦ pages, page number, ↶ ↷, 쓰기 끄기. Without the flag
+   (older web bundle) the screen looks as today.
+3. **Ribbon → screen messages.** In native-host.ts, one capture-phase `click` listener on `.ribbon-band` and the
+   quick-access row. Identify a button by its i18n key, not by its text: add `data-ae-cmd="<key>"` to the buttons we
+   map, through build-web.mjs pairs on the button JSX (or, if a pair is too fragile, match `textContent` against the
+   loaded locale's string for the key — keep that table in one place). Mapped → `preventDefault()` +
+   `stopPropagation()` and `handler().postMessage({action:'cmd', id, cmd, arg})`. Unmapped → let the web editor run
+   it (9.4).
+   Swift `AENativePdfHandler` case `"cmd"` → `vc.ribbon(cmd, arg)`; the controller reports its state back
+   (`{type:'ae-native-pdf', action:'state', tool, color, width, page, pages, canUndo, canRedo}`) so native-host can mark
+   the ribbon's active tool / color (toggle a class `ae-on` on the mapped buttons).
+4. **First commands to map (stage 1)** — the ones GoodNotes users touch all the time:
+   | Ribbon (tab › button) | Native |
+   |---|---|
+   | 주석 › 펜 ▾ (color list, width) | `tool = .pen`, `penColor`, `penWidth` |
+   | 주석 › 형광펜 | `tool = .marker` (see-through pen, alpha 0.4) |
+   | 주석 › 지우개 / 올가미 | `.eraser` / `.lasso` |
+   | 주석 › 밑줄 · 물결 · 취소선 · 텍스트 형광펜 | `.select` + `markSelection(kind)` |
+   | 주석 › 텍스트 넣기 / 글상자 | `.text` |
+   | 홈 › 저장, 빠른 실행 저장 | `save()` |
+   | 빠른 실행 ↶ ↷ | canvas undo/redo |
+5. **Stage 2** — 페이지 탭: 빈 페이지 넣기 (`insertBlankPage`; later templates §8.4), 삭제, 왼쪽/오른쪽 회전, 순서
+   (앞/뒤), 다른 PDF 넣기 (`importPdf`); 보기 탭: 쪽 맞춤/너비 맞춤 (`pdfView.autoScales`, scaleFactor), 스크롤 방향,
+   쪽 목록 (▦); 책갈피 (`addBookmark`), 찾기 (`pdfView.findInteraction.presentFindNavigator`).
+   Page-structure commands set `structural = true` (full save path), as the ⋯ menu does now.
+
+### 9.3 Commands that stay in the web engine
+AI (요약, 핵심, 읽기, 번역, 노트 정리, 검토 요약, 질문 창), 변환 (Word/Markdown/EPUB), 본문 고치기 (edit 탭), 양식
+채우기/만들기, 서명·인증서 서명, 가리기(redact), 보호, 워터마크, 도장, 링크·그림 편집, 베이츠, 나누기/합치기/줄이기,
+인쇄, 속성. Leave these unmapped: the click runs in the (hidden-page) web editor, which already has the document
+loaded (it does today, ~38 MB read). Its dialogs show over the tab — check each dialog is above the native view
+(the native view is a UIView over the WKWebView; a web dialog under `.app-content` would be hidden behind it →
+while a web dialog/popover is open, native-host sends `visible:false` or shrinks the rect; detect open dialogs with
+a MutationObserver on `[role=dialog], .modal, .popover` in the frame).
+
+### 9.4 Keeping the two in step (the hard part)
+- **Before a web command:** the screen's unsaved ink must be in the file, and the web editor must read that file.
+  native-host: on an unmapped ribbon click, if the screen is dirty, first `postMessage({action:'flush'})` → Swift
+  `save()` → `{action:'saved', size}` → `changedOnDevice` (exists) → reload the web document (the editor has a disk
+  change banner `diskReload`; find the reload function in App.tsx and expose it as `__aeReloadDoc` with a pair), then
+  replay the click (`btn.click()` with a flag so the listener lets it through).
+- **After a web command that changed the file** (the editor saved: watch `__aeDocSaved`/the save path the web uses,
+  or poll `fs` size via `changedOnDevice` hooks): `handler().postMessage({action:'reload', id})` → Swift reloads the
+  `PDFDocument` from the file (in memory, as openPdfNative does), keeps the page index and zoom, clears `canvases`,
+  `drawings`, `taken`, re-takes ink per page as pages show. Unsaved web edits: let the web editor save first (its own
+  autosave/저장), then reload.
+- Web commands that only read (AI 요약/질문, 변환, 인쇄) need the flush but no reload.
+- A web edit and native ink at the same time is not allowed: while a web command's dialog is open the native view is
+  hidden (9.3), so the user cannot write in between.
+
+### 9.5 Stages and checks
+1. Ribbon visible + bars slimmed + stage-1 commands + state echo. Test: extend `scripts/dev/pdf/t-native-host.js`
+   (stub handler logs `cmd` messages; click 펜/형광펜/지우개/저장 → expected `cmd`; rect top = ribbon bottom; fold the
+   ribbon → rect grows). `node scripts/dev/check-all.js` stays 37/37.
+2. Stage-2 commands (page / view tabs). Same test style.
+3. Web commands with flush → replay and reload (9.4). Test with the mock: an unmapped button (e.g. 회전 in web-only
+   mode or 워터마크) posts `flush`, then the click runs, then `reload` is posted after the web save.
+4. Device checklist: every mapped button changes the screen; the ribbon's active tool follows Pencil double tap /
+   native changes; AI 요약 after writing sees the new strokes; 워터마크 → the screen shows it after reload; big file
+   (3341 pages) reload time (`필기 화면 다시 읽기: … ms` — add this 진단 line).
+- Keep `alleditor.nativePdf = '0'` (web only) and `?web=1` (편집기에서 열기) working.
+- Update §0 and the log (§5/§7) at each stage; commit to the branch; merge only when the user says so.
+
