@@ -74,6 +74,8 @@ export function installNativeHost() {
   addEventListener('pagehide', () => { try { handler()?.postMessage({ action: 'close', id }) } catch {} })
   addEventListener('message', (e) => {
     const d = e.data as { type?: string; action?: string; id?: string; size?: number } | null
+    // the app's 받아쓰기 (home.ts): the writing screen listens
+    if (d?.type === 'ae-native-dictate') { try { handler()?.postMessage({ action: 'dictate', id }) } catch {} ; return }
     if (d?.type !== 'ae-native-pdf' || d.id !== id) return
     if (d.action === 'ai') g.__aeSetAiOpen?.(!g.__aeAiOpen?.())
     if (d.action === 'saved' && Number(d.size) > 0) changedOnDevice(path, Number(d.size))

@@ -287,4 +287,15 @@ colour in both); 진단 정보 timings.
   long title wrapped over the page number → one line, middle-truncated, page number as subtitle; highlighter strokes
   came out dark olive (PencilKit's marker blends with what is under it, and the canvas layer is clear) → the
   highlighter is a see-through pen (alpha 0.4); saved as a highlighter (alpha < 1 → marker on save / quick save).
-
+- 2026-11-30, device: crash EXC_BAD_ACCESS (address 0x0) on the main thread in CoreGraphics
+  `pdf_object_scanner_read…` (Xcode, build after 692969b). Cause (most likely): the native screen opened the PDF with
+  `PDFDocument(url:)`, which reads the file lazily while drawing, and the saves (quick append by the web side, the
+  full coordinated replace, iCloud updates) change that file under it. Fix: `openPdfNative` reads the file into
+  memory (`Data(contentsOf:)` → `PDFDocument(data:)`); files over 400 MB stay on the URL. The AVAudioSession
+  "can lead to UI unresponsiveness" lines in the same log are warnings only.
+- 2026-11-30, dictation: two mics (the app's 받아쓰기 and the screen's 🎤) and the app's listening box hidden under
+  the native screen. Now one mic: the screen's 🎤 is gone; the app's 받아쓰기 on a hosted PDF tab posts
+  `ae-native-dictate` to the tab's frame → native-host.ts → `{action:'dictate'}` → `toggleListening()`; the screen
+  shows its own listening box (bottom centre, 취소 / 완료 · 넣기) and the words become a text box. Recognition
+  errors with a native listener now end the native box (they used to go to the web page only).
+  Test: `t-native-host.js bigw 작은.pdf` → `dictate sent: true | web box: false`.

@@ -139,6 +139,14 @@ async function toggleDictation() {
   if (dict) { finishDictation(false); return }
   const ko = lang() === 'ko'
   const cur = tabs.find((x) => x.id === active)
+  // a PDF tab hosting the writing screen (runtime/native-host.ts): the screen listens itself and shows what it hears
+  // over its pages (this page's box would be under the screen); the words become a text box there
+  if (cur?.kind === 'app' && cur.app === 'pdf') {
+    const f = frames.get(cur.id)
+    let hosted = false
+    try { hosted = !!f?.contentDocument?.documentElement.classList.contains('ae-native-host') } catch {}
+    if (hosted) { f!.contentWindow?.postMessage({ type: 'ae-native-dictate' }, '*'); return }
+  }
   const box = el('div', 'ae-dict')
   const head = el('div', 'ae-dict-head', ko ? '🎤 듣는 중… 말씀하세요' : '🎤 Listening… speak now')
   const said = el('div', 'ae-dict-text', '')

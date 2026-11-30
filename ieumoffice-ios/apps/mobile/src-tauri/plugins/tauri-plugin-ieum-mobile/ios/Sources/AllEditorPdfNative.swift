@@ -72,6 +72,8 @@ final class AENativePdfHandler: NSObject, WKScriptMessageHandler {
             vc.view.isHidden = !((m["visible"] as? Bool) ?? true)
         case "close":
             vc.closeHosted()
+        case "dictate":
+            vc.toggleListening()
         default: break
         }
     }
@@ -93,7 +95,15 @@ extension AllEditorOfficePlugin {
             guard #available(iOS 16.0, *) else { invoke.reject("needs iPadOS 16"); return }
             guard let root = AEPdfNative.webView?.window?.rootViewController else { invoke.reject("no window"); return }
             let t0 = CACurrentMediaTime()
-            guard let doc = PDFDocument(url: URL(fileURLWithPath: a.path)) else { invoke.reject("cannot open the PDF"); return }
+            // read into memory, not from the file: PDFKit reads a URL-opened file lazily while drawing, and the saves
+            // (the quick append, the full replace, an iCloud update) change that file under it — CoreGraphics then
+            // crashed in pdf_object_scanner_read on the main thread (device, Xcode). A very large file stays on the URL.
+            let url = URL(fileURLWithPath: a.path)
+            let size = (try? FileManager.default.attributesOfItem(atPath: a.path)[.size] as? Int) ?? 0
+            let opened: PDFDocument?
+            if size > 0 && size <= 400 * 1024 * 1024, let data = try? Data(contentsOf: url) { opened = PDFDocument(data: data) }
+            else { opened = PDFDocument(url: url) }
+            guard let doc = opened else { invoke.reject("cannot open the PDF"); return }
             if doc.isLocked { invoke.reject("locked"); return } // a password: the web editor asks for it
             let vc = AEPdfNoteController(doc: doc, path: a.path, title: a.title ?? "", coordinated: a.coordinated ?? false)
             vc.hostId = a.id ?? ""
@@ -266,7 +276,6 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
             icon("square.grid.2x2", "페이지 목록", #selector(thumbsTapped)),
             icon("magnifyingglass", "검색", #selector(searchTapped)),
             icon("square.and.arrow.up", "공유", #selector(shareTapped)),
-            micButton(),
             icon("sparkles", "AI", #selector(aiTapped)),
         ])
         let write = icon("pencil.slash", "쓰기 끄기", #selector(writeTapped))
@@ -738,43 +747,79 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
 
     // MARK: 받아쓰기 (the app's own speech recognition, AllEditorDictation.swift): the words become a text box
 
-    private var micBtn: UIButton?
-    private func micButton() -> UIButton {
-        let b = icon("mic", "받아쓰기", #selector(micTapped))
-        micBtn = b
-        return b
+    /// what is heard, shown over the pages while listening (the app's own 받아쓰기 box is under this screen)
+    private let listenBox = UIView()
+    private let listenLabel = UILabel()
+
+    private func showListenBox(_ text: String) {
+        if listenBox.superview == nil {
+            listenBox.backgroundColor = UIColor(white: 0.1, alpha: 0.92)
+            listenBox.layer.cornerRadius = 14
+            listenBox.translatesAutoresizingMaskIntoConstraints = false
+            listenLabel.textColor = .white
+            listenLabel.font = .systemFont(ofSize: 17)
+            listenLabel.numberOfLines = 3
+            listenLabel.translatesAutoresizingMaskIntoConstraints = false
+            var c = UIButton.Configuration.filled()
+            c.title = "완료 · 넣기"
+            let done = UIButton(configuration: c, primaryAction: UIAction { [weak self] _ in self?.stopListening() })
+            var cc = UIButton.Configuration.plain()
+            cc.title = "취소"; cc.baseForegroundColor = .white
+            let cancel = UIButton(configuration: cc, primaryAction: UIAction { [weak self] _ in self?.cancelListening() })
+            let row = UIStackView(arrangedSubviews: [listenLabel, cancel, done])
+            row.axis = .horizontal; row.spacing = 12; row.alignment = .center
+            row.translatesAutoresizingMaskIntoConstraints = false
+            listenBox.addSubview(row)
+            view.addSubview(listenBox)
+            NSLayoutConstraint.activate([
+                row.leadingAnchor.constraint(equalTo: listenBox.leadingAnchor, constant: 16),
+                row.trailingAnchor.constraint(equalTo: listenBox.trailingAnchor, constant: -12),
+                row.topAnchor.constraint(equalTo: listenBox.topAnchor, constant: 12),
+                row.bottomAnchor.constraint(equalTo: listenBox.bottomAnchor, constant: -12),
+                listenBox.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+                listenBox.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -28),
+                listenBox.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, constant: -32),
+                listenBox.widthAnchor.constraint(greaterThanOrEqualToConstant: 360),
+            ])
+        }
+        listenLabel.text = "🎤 " + text
+        listenBox.isHidden = false
+        view.bringSubviewToFront(listenBox)
     }
 
-    @objc private func micTapped() {
+    private var listenCancelled = false
+
+    /// the app's 받아쓰기 button (shim/home/home.ts → native-host.ts → 'dictate'): start, or finish and put the text in
+    func toggleListening() {
         if listening { stopListening(); return }
         listening = true
-        micBtn?.configuration?.image = UIImage(systemName: "mic.fill")
-        micBtn?.configuration?.baseForegroundColor = .systemRed
-        status.text = "듣는 중…"
+        listenCancelled = false
+        showListenBox("듣는 중… 말씀하세요")
         AEDictation.shared.nativeListener = { [weak self] text, final in
             guard let self else { return }
-            self.status.text = text.isEmpty ? "듣는 중…" : String(text.suffix(30))
+            if !text.isEmpty { self.showListenBox(text) }
             if final {
+                let cancelled = self.listenCancelled
                 self.endListening()
-                if !text.isEmpty { self.putText(text) }
+                if !text.isEmpty && !cancelled { self.putText(text) }
             }
         }
         AEDictation.shared.start(lang: Locale.preferredLanguages.first?.hasPrefix("en") == true ? "en-US" : "ko-KR") { [weak self] err in
             guard let err else { return }
             DispatchQueue.main.async {
                 self?.endListening()
-                self?.status.text = err == "speech-denied" || err == "mic-denied" ? "마이크·음성 인식 허용이 필요합니다" : "받아쓰기 안 됨"
+                self?.status.text = err == "speech-denied" || err == "mic-denied" ? "마이크·음성 인식 허용이 필요합니다" : "받아쓰기 안 됨: \(err)"
             }
         }
     }
 
     private func stopListening() { AEDictation.shared.stop() } // the last words come as final, then endListening
+    private func cancelListening() { listenCancelled = true; AEDictation.shared.stop(); endListening() }
 
     private func endListening() {
         listening = false
         AEDictation.shared.nativeListener = nil
-        micBtn?.configuration?.image = UIImage(systemName: "mic")
-        micBtn?.configuration?.baseForegroundColor = .systemBlue
+        listenBox.isHidden = true
     }
 
     /// text as a text box: where 글상자 last tapped, else in the middle of the page on screen
