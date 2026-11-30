@@ -68,10 +68,22 @@ text layer, lasso, menus, AI.
   Pinch: while `__aePinching()` the native views are scaled with a transform; on release they are re-laid (tiles redraw
   over the thumbnail). Excluded pages (web draws them): unsaved rotation (`data-ae-rot`), form widgets
   (`data-ae-no-native`), night mode. Off switch: `localStorage['alleditor.nativePages']='0'`.
-- **Stage 2 — native scrolling/zoom**: hand finger pan/pinch to a native scroll view and drive the web scroller from it.
-- **Stage 3 — stop web page rendering** for natively shown pages (no pdf.js/img work), less memory and battery.
+- **Stage 2 — native scrolling/zoom.** Scrolling is native already (the pages live inside WebKit's own UIScrollView, so
+  pan and momentum are UIKit's). The pinch: `pinch.ts` posts `{pinch:[k, ox, oy]}` (scale, finger point in the
+  scroller's content) on every move; Swift transforms the whole container about that point, matching the editor's CSS
+  stretch of its rows. `native-pages.ts` sends no page list while `__aePinching()` (fingers down, then until the editor's
+  zoom changed, ≥100 ms, ≤1.5 s); the next page list resets the transform and lays the cells out at the new size (tiles
+  redraw over a sharper underlay: PDFKit thumbnail at half screen resolution, ≤1400 px).
+- **Stage 3 — no web page pictures for pages the app draws.** `__aeNativeDraws(i)` (native-pages.ts) is true while
+  mode is 'embed'; PdfPage then makes no picture (no pdf.js render, no device JPEG, no prefetch), only the text layer
+  (`data-ae-skipped="1"`). A mode change fires `ae-native-mode`; PdfPage redraws its visible pages the other way.
+  Pages are listed to the app ≥1000 px around the viewport (more than PdfPage's 800 px), so a skipped page is always drawn.
 
 ### Status
+- **Stages 2 and 3: written, mock-verified (JS side), device unverified** (same build as stage 1 on the device).
+  Files: `pinch.ts` (`tellApp`, `__aePinching` until the zoom changed), `native-pages.ts` (`__aeNativeDraws`, no list while
+  pinching, `ae-native-mode` event, 1000 px margin), `AllEditorPagesView.swift` (`pinch` message → container transform;
+  sharper underlay after a zoom), `build-web.mjs` PdfPage pairs (`aeNativeTick`, `aeSkip`).
 - **Stage 1: written, mock-verified (JS side only), device unverified.** Files: `AllEditorPagesView.swift` (new: `AENativePages`,
   `AEPageCell`, `AETiledPageView`, `AEFastTiledLayer`; installed in `AllEditorOfficePlugin.load`), `AllEditorPages.swift`
   (`AEPageDocs.current(key:)`, `aeDrawPage`), `shim/runtime/native-pages.ts` (new; installed in `start.ts` for the pdf app),
@@ -92,3 +104,7 @@ text layer, lasso, menus, AI.
 - 2026-11-30: stage 1 code done (see Status). Mock test (Playwright with a stub `webkit.messageHandlers.aePages`): message
   coordinates equal the pages' real positions; a 60 px scroll sends nothing; long scroll / zoom re-send; 'embed' hides the
   web pictures of listed pages, 'none' restores them; check-all 37/37. Swift compiled only by CI (xcode-open on push).
+- 2026-11-30: stages 2 and 3 done (see Status). Mock: with 'embed', pages scrolled into view have no img/canvas and keep
+  the text layer; a synthetic two-finger pinch sends 10 `pinch` messages and one page list after the editor's zoom
+  changed; 'none' brings the web pictures back. check-all 37/37, zoom-writing and page-flip tests pass.
+  Next for whoever continues: device results (진단 정보 '기기 페이지'), then the open questions above.

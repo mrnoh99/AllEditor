@@ -78,8 +78,16 @@ function frameOffset(): [number, number] {
 
 function tick() {
   const h = handler()
+  // a pinch: the app zooms its pages itself, from the fingers (pinch.ts posts {pinch}); the pages are sent again once
+  // the editor has laid them out at the new zoom
+  if (g.__aePinching?.()) return
   const sc = document.querySelector<HTMLElement>('.pdf-scroll')
-  if (!h || !sc || switchedOff() || !visibleTab() || !bigDoc() || document.querySelector('.pdf-night')) { if (h) off(); return }
+  if (!h || !sc || switchedOff() || !visibleTab() || !bigDoc() || document.querySelector('.pdf-night')) {
+    if (h) off()
+    // the web draws again (night mode or switched off while the app drew)
+    if (mode === 'embed' && visibleTab()) { mode = 'off'; dispatchEvent(new Event('ae-native-mode')) }
+    return
+  }
   const path = docPath()
   const u = devicePageUrl(path, 0, 64)
   const k0 = u ? new URL(u, location.href).searchParams.get('key') ?? '' : ''
@@ -92,8 +100,10 @@ function tick() {
   const els = new Set<HTMLElement>()
   for (const pe of sc.querySelectorAll<HTMLElement>('.pdf-page')) {
     const r = pe.getBoundingClientRect()
-    // the pages within a screen above and below what shows
-    if (r.bottom < sr.top - sr.height || r.top > sr.bottom + sr.height || r.width < 4) continue
+    // the pages within a screen (at least 1000 px) above and below what shows: more than the editor keeps drawn
+    // (PdfPage: 800 px), so a page the web leaves to the app (stage 3) is always one the app has
+    const m = Math.max(sr.height, 1000)
+    if (r.bottom < sr.top - m || r.top > sr.bottom + m || r.width < 4) continue
     const holder = pe.querySelector<HTMLElement>('.pdf-page-content')
     if (holder?.dataset.aeNoNative === '1' || (holder?.dataset.aeRot ?? '0') !== '0') continue
     const i = Number(pe.dataset.page)
@@ -114,8 +124,14 @@ function tick() {
 }
 const round = (v: number) => Math.round(v * 100) / 100
 
+/** stage 3: whether the app draws this page (PdfPage then makes no picture of its own) */
+function nativeDraws(_origIdx: number): boolean {
+  return mode === 'embed' && !switchedOff() && bigDoc() && !document.querySelector('.pdf-night')
+}
+
 export function installNativePages() {
   if (!handler()) return // not in the app (the mock, a browser)
+  g.__aeNativeDraws = nativeDraws
   const st = document.createElement('style'); st.textContent = CSS; (document.head ?? document.documentElement).append(st)
   addEventListener('message', (e) => {
     const d = e.data as { type?: string; mode?: string; reason?: string } | null
@@ -123,6 +139,7 @@ export function installNativePages() {
     const was = mode
     mode = d.mode === 'embed' ? 'embed' : d.mode === 'none' ? 'none' : 'off'
     if (mode !== 'embed') { document.documentElement.classList.remove('ae-native-pages'); setShown(new Set()) }
+    if (was !== mode) dispatchEvent(new Event('ae-native-mode')) // PdfPage draws its pages again, the other way
     if (was !== mode) note(`기기 페이지: ${mode === 'embed' ? '기기가 그림' : `웹이 그림 (${d.reason || mode})`}`)
     if (mode !== 'embed') lastSent = '' // asked again with the next change
   })
