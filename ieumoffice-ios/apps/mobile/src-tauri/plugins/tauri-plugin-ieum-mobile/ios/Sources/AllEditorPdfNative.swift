@@ -1227,8 +1227,12 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
         let size = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? NSNumber)?.intValue ?? 0
         wv.callAsyncJavaScript("return await window.__aeNativeSaveInk(rel, dir, id, size, pages)", arguments: ["rel": rel, "dir": dirName, "id": hostId, "size": size, "pages": pages], in: nil, in: .page) { [weak self] result in
             guard let self else { return }
-            var ok = false
-            if case .success(let v) = result, let d = v as? [String: Any], (d["ok"] as? Bool) == true { ok = true }
+            var ok = false, why = ""
+            switch result {
+            case .success(let v):
+                if let d = v as? [String: Any] { ok = (d["ok"] as? Bool) == true; why = (d["error"] as? String) ?? "" } else { why = "답 없음" }
+            case .failure(let e): why = e.localizedDescription
+            }
             self.saving = false
             self.stamp = self.fileStamp()
             if ok {
@@ -1240,7 +1244,7 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
                 self.tell("saved")
                 done(true)
             } else {
-                AEPdfNative.note("필기 화면 덧붙이기 안 됨 → 전체 저장")
+                AEPdfNative.note("필기 화면 덧붙이기 안 됨 (\(String(why.prefix(160)))) → 전체 저장")
                 self.fullSave(done)
             }
         }
