@@ -1,13 +1,14 @@
 // AllEditor shell: Home (files), Settings, and multi-tab hosting of the editor apps (one iframe per tab).
-import fs, { DOCS_ROOT, USER_ROOT, hydrate, flush, ensureLoaded, listOnly } from '../runtime/fs'
+import fs, { DOCS_ROOT, USER_ROOT, hydrate, flush, ensureLoaded, listOnly, deviceRef, changedOnDevice } from '../runtime/fs'
 import { AI_PROVIDERS, defaultAiSettings, sanitizeAiSettings } from '@genoffice/ai-provider'
 import { LANGS, tr } from './i18n'
 import { convertIwork, IWORK_EXT } from '../iwork/convert'
 import { getPrinters, setPrinters, restorePrinters, restoreSettings, backupSettings, sendToPrinter, testPdf, type PrinterCfg } from '../runtime/print'
-import { nativeDictation, nativeShare, nativeAi, isTauriOffice, nativeAppVersion, nativeRename, nativePickDocument, nativeStorageInfo, nativeSetStorage, Filesystem, Directory, readFileBytes, type AiSnapshot } from '../runtime/native-files'
+import { nativeDictation, nativeShare, nativeAi, isTauriOffice, nativeAppVersion, nativeRename, nativePickDocument, nativeStorageInfo, nativeSetStorage, Filesystem, Directory, readFileBytes, openNativePdf, type AiSnapshot } from '../runtime/native-files'
 import { openExternalUrl } from '../runtime/electron'
 import { typedPath, relName, KIND_FOLDERS } from '../runtime/folders'
-import { installDiag } from '../runtime/diag'
+import { installDiag, note } from '../runtime/diag'
+import { isPhone as isPhoneScreen } from '../runtime/phone'
 import { installPencilUi } from '../runtime/pencil-ui'
 import { pruneBackups, renderCleanup, renderDiagnostics, renderVersions } from './maint'
 import { showGuide, renderAbout } from './about'
@@ -718,11 +719,23 @@ const creditEl = () => {
   return p
 }
 const busy = new Set<string>()
-async function openPath(path: string, imported = false) {
+// 필기 화면 (AllEditorPdfNative.swift): on the iPad a PDF opens in the app's own screen, PDFKit pages and PencilKit
+// ink, GoodNotes' way; 편집기 there (or this switch off) gives the web editor (AI, text, forms)
+const nativePdfWanted = () => { try { return isTauriOffice() && !isPhoneScreen() && localStorage.getItem('alleditor.nativePdf') !== '0' } catch { return false } }
+let nativePdfPath: string | null = null
+
+async function openPath(path: string, imported = false, web = false) {
   unhide(relName(path))
   markUsed(relName(path))
   const name = path.split('/').pop()!, app = appFor(name)
   if (!app) { alert(`${t('unsupported')}: ${name}`); return }
+  if (app === 'pdf' && !web && nativePdfWanted() && !tabs.some((x) => x.path && x.path.normalize('NFC') === path.normalize('NFC'))) {
+    if (imported) await noteImport(path)
+    const ref = deviceRef(path)
+    nativePdfPath = path
+    if (await openNativePdf(ref.rel, name, ref.dir)) return
+    nativePdfPath = null // not here (an older iPadOS, a password): the web editor
+  }
   // an open tab of it comes forward as it is; a new one is not started for a document this device cannot hold
   if (!tabs.some((x) => x.path && x.path.normalize('NFC') === path.normalize('NFC')) && !fitsDevice(path)) return
   const kind = IWORK_EXT[ext(name)]
@@ -1490,6 +1503,15 @@ async function boot() {
   const last = (restore.tabs ?? []).length ? tabs[tabs.length - 1].id : 'home'
   activate(last)
   window.addEventListener('message', (e) => {
+    // the writing screen closed (AllEditorPdfNative.swift): the file may be new on the device; 편집기 opens it here
+    if (e.data?.type === 'ae-native-pdf') {
+      const p = nativePdfPath
+      if (p && Number(e.data.size) > 0) changedOnDevice(p, Number(e.data.size))
+      if (e.data.action === 'editor' && p) void openPath(p, false, true)
+      else if (tabs.find((t) => t.id === active)?.kind === 'home') renderHome()
+      return
+    }
+    if (e.data?.type === 'ae-native-note' && typeof e.data.text === 'string') { note(e.data.text); return }
     if (e.data?.type === 'ae-open' && typeof e.data.path === 'string') void openPath(e.data.path)
     if (e.data?.type === 'ae-open-settings') { addTab({ kind: 'settings', title: t('settings') }); setTimeout(() => document.getElementById(e.data.section || 'ai')?.scrollIntoView({ block: 'start' }), 50) }
     if (e.data?.type === 'ae-office' && e.source === window.parent) {

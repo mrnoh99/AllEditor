@@ -145,6 +145,12 @@ text layer, lasso, menus, AI.
   the waiting pen-layer strokes on every touch outside the page's draw layer — including each new stroke in the pad — so
   earlier strokes left the pad's ink layer and came back only when the drawing-layer picture reloaded. Fix: touches in
   `.ae-zoom-panel, .ae-zoom-box` don't flush. Test `scripts/dev/pdf/t-zoom-write.js` (4 strokes: none put in, all inked).
+- 2026-11-30, device (build 437): `기기 페이지 선명하게` works (≈11 ms per screen-size render); pen lag ~9 ms; commits
+  mostly 18–106 ms. Screenshots: some natively drawn pages **white**, some **blurry** after paging around. Cause: light
+  rows replace a page's element when it is drawn in full; native-pages.ts (and the crop overlay) kept watching the old
+  element, so the page was neither drawn by the web (stage 3 skip) nor listed to the app. Fix: every `.pdf-page`
+  element is observed as it appears (WeakSet, checked every 400 ms), disconnected ones dropped. Test
+  `scripts/dev/pdf/t-npages-long.js` (200-page 200 MB PDF: no page on screen left neither drawn nor listed).
 ## 6. Next steps (in order)
 0. Device check of build ≥ this: stroke commits should drop well under 0.4 s (light rows); saved strokes in colour;
    saves of a 200 MB iCloud PDF keep working (watch for 'Cannot download from iCloud' / 'no longer at').
@@ -161,3 +167,33 @@ text layer, lasso, menus, AI.
    bitmap at screen size and draw tiles from it.
 6. Later (GoodNotes list): handwriting search (Vision), highlighter-only eraser, live stroke transform in the lasso,
    resize after draw-and-hold before lifting, notebook templates.
+
+## 7. 필기 화면 — the PDF in the app's own screen (user, 2026-11-30: "pdf 부분을 완전히 수정해서 good note 방식으로")
+
+Decision: on the iPad a PDF opens in a native screen, not the web editor. The web editor stays for AI / text / forms
+(the screen's ⋯ › 편집기에서 열기). The web-side work of §2/§4 still serves the web editor and the iPhone.
+
+- `ieumoffice-ios/.../ios/Sources/AllEditorPdfNative.swift`: `openPdfNative` (plugin method, presented full screen over
+  the web view; iOS 16+, else rejected → web), `AEPdfNoteController`:
+  - pages: `PDFView` (continuous vertical; ⋯ › 스크롤 방향 가로 = page view controller), `PDFThumbnailView` (▦).
+  - ink: one `PKCanvasView` per page via `PDFPageOverlayViewProvider` (`isInMarkupMode`), pencil-only by default (⋯ ›
+    펜슬로만 쓰기). Tools in GoodNotes' layout (a second bar): 펜 / 지우개 / 형광펜 / 올가미 + the tool's colors and
+    widths (PKInkingTool pen/marker, PKEraserTool vector, PKLassoTool). Undo/redo through the canvas's undo manager.
+  - existing Ink annotations of a page are taken into its canvas when the page first shows (`takeInk`, from /InkList
+    and /C; width ≥ 8 → marker) and removed from the page in memory; so erase/lasso work on them and PDFKit never
+    draws them (it drew AllEditor's saved strokes black). Turned pages keep their annotations.
+  - save (⋯ › 저장, 홈, 공유, 편집기, app to background): every drawing → Ink annotations (`writeInk`), `doc.write` to a
+    temp file, coordinated replace (`AEPdfNative.replace`), annotations taken off the pages again. Whole-file write:
+    time it on the device (진단 정보 `필기 화면 저장: N획, 쓰기 … ms`).
+  - ⋯ menu (GoodNotes' 더 보기): 페이지 N — 복사, 회전 (writes that page's ink back as annotations first), 페이지로
+    이동, 지우기; 설정 — 스크롤 방향, 펜슬로만 쓰기; 문서 — 저장, 편집기에서 열기. Top bar: ‹ 홈, ▦, 공유, title
+    (same menu), ↶ ↷, 페이지 추가 (blank page after the current one), 쓰기 끄기, ⋯.
+- `office.rs` `AEFiles/openPdfNative?path&dir&title` (downloads an iCloud placeholder first).
+- `shim/home/home.ts` `openPath`: a PDF on the iPad (not phone, `alleditor.nativePdf` ≠ '0', no web tab of it open)
+  → `openNativePdf` (native-files.ts); messages back: `ae-native-pdf` {action: closed|editor, size} → `changedOnDevice`
+  (fs.ts: drops the page's memfs copy, new size) and, for editor, `openPath(p, false, true)` (web); `ae-native-note` →
+  진단 정보.
+- Not done yet: search (🔍), bookmarks, templates, zoom writing, shapes, text boxes in the native screen; rotated-page
+  ink; incremental save (PDFKit rewrites the whole file).
+- Status: written; **Swift unverified until CI builds it and the user tries it on the iPad**.
+

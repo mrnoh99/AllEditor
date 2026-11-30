@@ -62,6 +62,15 @@ export async function readFileBytes(path: string, directory?: string): Promise<U
     return fromB64((await plugin.readFile({ path, dir: dir(directory) })).data)
   }
 }
+/** a PDF opened in the app's own writing screen (AllEditorPdfNative.swift); false: not here (the web editor opens it) */
+export async function openNativePdf(path: string, title: string, directory?: string): Promise<boolean> {
+  if (!isTauriOffice()) return false
+  try {
+    const r = await fetch(tauriBase() + `AEFiles/openPdfNative?path=${encodeURIComponent(path)}&dir=${dir(directory)}&title=${encodeURIComponent(title)}`, { method: 'POST' })
+    if (!r.ok) return false
+    return !!(await r.json().catch(() => null))?.ok
+  } catch { return false }
+}
 /** a slice of a file (offset, length) read from the device: a big document is read piece by piece, never whole */
 export async function readFileRange(path: string, offset: number, length: number, directory?: string): Promise<Uint8Array> {
   return rawCall('readFileRaw', path, dir(directory), undefined, [offset, length])

@@ -303,6 +303,18 @@ export function remoteAppendTarget(path: string): { size: number; commit(bytes: 
 
 /** a page of a big document kept on the device, drawn by the iPad (office.rs AEFiles/pageImage) at a pixel width; the
  *  file's length keys it, so a saved version draws anew. null for any other document */
+/** a document changed on the device by the app itself (the writing screen saved it): this page's copy is let go,
+ *  and the file is read anew from the device when a page opens it */
+export function changedOnDevice(path: string, size: number) {
+  const p = npath(path)
+  try { if (inVol(p)) vol.unlinkSync(p) } catch {} // the page's copy only: nothing is mirrored for it
+  lazy.set(p, { size, mtime: Date.now() })
+}
+/** where a document lives on the device: its path below the documents (or support) folder and which of the two */
+export function deviceRef(path: string): { rel: string; dir: string } {
+  const n = npath(path)
+  return { rel: rel(n), dir: dirOfRoot(rootOf(n)) }
+}
 export function devicePageUrl(path: string, pageIndex: number, width: number): string | null {
   const n = npath(path)
   if (!native() || !remote.has(n) || !lazy.has(n) || inVol(n)) return null

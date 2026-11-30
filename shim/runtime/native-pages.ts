@@ -21,19 +21,23 @@ let shown = new Set<HTMLElement>()
 // the pages near the viewport, kept by an IntersectionObserver: reading the place of every page each frame (3341 in
 // a big PDF) cost the page time while the Pencil was writing
 const near = new Set<HTMLElement>()
-let io: IntersectionObserver | null = null, ioRoot: Element | null = null, ioCount = -1
+let io: IntersectionObserver | null = null, ioRoot: Element | null = null
 let watchedAt = 0
+let observed = new WeakSet<Element>()
+/** every page element is watched, new ones included: a page far from the screen is a light box (App.tsx) and its
+ *  element can be replaced when it is drawn in full — the old one was still watched, the new one not, so the app was
+ *  never told about that page and it stayed white (or blurry) */
 function watchPages(sc: HTMLElement) {
-  // the page count is looked at once a second, not every frame
   const now = performance.now()
-  if (io && ioRoot === sc && now - watchedAt < 1000) return
+  if (io && ioRoot === sc && now - watchedAt < 400) return
   watchedAt = now
-  const pages = sc.querySelectorAll<HTMLElement>('.pdf-page')
-  if (io && ioRoot === sc && ioCount === pages.length) return
-  io?.disconnect(); near.clear()
-  io = new IntersectionObserver((es) => { for (const e of es) { const el = e.target as HTMLElement; if (e.isIntersecting) near.add(el); else near.delete(el) } }, { root: sc, rootMargin: '1100px 0px' })
-  for (const p of pages) io.observe(p)
-  ioRoot = sc; ioCount = pages.length
+  if (!io || ioRoot !== sc) {
+    io?.disconnect(); near.clear(); observed = new WeakSet()
+    io = new IntersectionObserver((es) => { for (const e of es) { const el = e.target as HTMLElement; if (e.isIntersecting) near.add(el); else near.delete(el) } }, { root: sc, rootMargin: '1100px 0px' })
+    ioRoot = sc
+  }
+  for (const p of sc.querySelectorAll<HTMLElement>('.pdf-page')) if (!observed.has(p)) { observed.add(p); io.observe(p) }
+  for (const el of near) if (!el.isConnected) { near.delete(el); io.unobserve(el) }
 }
 // nothing to do while the Pencil writes (the pages do not move)
 let penDown = false
