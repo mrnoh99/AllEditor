@@ -63,10 +63,10 @@ export async function readFileBytes(path: string, directory?: string): Promise<U
   }
 }
 /** a PDF opened in the app's own writing screen (AllEditorPdfNative.swift); false: not here (the web editor opens it) */
-export async function openNativePdf(path: string, title: string, directory?: string): Promise<boolean> {
+export async function openNativePdf(path: string, title: string, directory?: string, id?: string): Promise<boolean> {
   if (!isTauriOffice()) return false
   try {
-    const r = await fetch(tauriBase() + `AEFiles/openPdfNative?path=${encodeURIComponent(path)}&dir=${dir(directory)}&title=${encodeURIComponent(title)}`, { method: 'POST' })
+    const r = await fetch(tauriBase() + `AEFiles/openPdfNative?path=${encodeURIComponent(path)}&dir=${dir(directory)}&title=${encodeURIComponent(title)}` + (id ? `&id=${encodeURIComponent(id)}&embedded=1` : ''), { method: 'POST' })
     if (!r.ok) return false
     return !!(await r.json().catch(() => null))?.ok
   } catch { return false }

@@ -1,9 +1,33 @@
-# HANDOFF-PDF — the PDF editor on iPad (Apple Pencil, big PDFs, GoodNotes parity)
+# HANDOFF-PDF — the PDF on iPad (Apple Pencil, big PDFs, GoodNotes parity)
 
-For an agent continuing this work cold. Read `HANDOFF.md` §0 first (project, rules), then this file.
+For an agent continuing this work cold. Read `HANDOFF.md` §0 first (project, rules), then **§0 below**, then §7–§8.
 The user writes Korean: **reply in Korean**, short, results first, and say plainly what was verified only in the
 Chromium mock and what on a real iPad. Merge to `main` only when the user says so (병합해라 / main에 merge 해라);
-never open PRs; after a merge, check CI (~14 min later: ieum-ios, xcode-open, Web app check).
+never open PRs; after a merge, check CI (~14 min later: ieum-ios, xcode-open, Web app check) with
+`gh api "repos/mrnoh99/AllEditor/actions/runs?branch=main&per_page=4"`. Every commit ends with the two trailer lines
+(Co-Authored-By / Claude-Session) the session gives. Work on branch `claude/great-curie-4a2rbo`.
+
+## 0. CURRENT DIRECTION AND STATE (2026-11-30, read this first)
+
+**User's decision:** "일반 기능은 GoodNotes와 동일하게, 현재 엔진으로 추가된 기능은 남겨서 쓰는 방식".
+- On the iPad a PDF opens as an ordinary **tab** of the app (user: "원래 프로그램의 탭 형식을 유지"), and the tab hosts
+  the app's **own native writing screen** (§7): PDFKit pages + PencilKit ink, GoodNotes' bars and menus, laid over the
+  tab's area; the web editor's **AI panel stays in a strip on the left** (user: "왼쪽에 AI 윈도우"), toggled by the
+  screen's ✨ AI button. Everything GoodNotes does for a PDF belongs in the screen (the queue is §8).
+- The 이음오피스 web PDF editor stays for what only it can do — AI (요약 · 번역 · 질문), body-text editing, forms,
+  conversion: reached from the native screen's ⋯ › 고급 › 편집기에서 열기 (`home.ts openPath(p, false, true)`).
+- §1–§6 describe the **web** PDF path (pen layer, native-page drawing under WebKit, appended saves). It still serves
+  the web editor and the iPhone; don't extend it for GoodNotes parity any more — do that in the native screen.
+
+**State at hand-off**
+- main = 3497430 (native screen + search, bookmarks, text markup, text boxes, page order). CI all green on it,
+  including ieum-ios (the full app build: `AllEditorPdfNative.swift` compiles). For a failing ieum-ios later, read the
+  job log (`gh api repos/mrnoh99/AllEditor/actions/runs/{id}/jobs`, then `.../actions/jobs/{job_id}/logs`), fix,
+  commit on the branch, push, tell the user, merge only when told.
+- Nothing of the native screen has been tried on the device yet. Expect first-run issues around: overlay canvas
+  coordinates (`takeInk`/`writeInk` assume the overlay = the page's crop box, y down, rotation 0), the PDFKit whole-file
+  write time on a 200 MB file, the find bar, the tool row width on small iPads.
+- Ask the user for 진단 정보 after trying: lines `필기 화면 열기: N쪽, … ms`, `필기 화면 저장: N획, 쓰기 … ms · 바꾸기 … ms`.
 
 ## 1. Where things are
 
@@ -20,6 +44,7 @@ never open PRs; after a merge, check CI (~14 min later: ieum-ios, xcode-open, We
 | office:// endpoints (`AEFiles/pageImage`, `appendFileRaw`, …) | `ieumoffice-ios/apps/mobile/src-tauri/src/office.rs` |
 | Native pages view (stage plan §4) | `ieumoffice-ios/.../ios/Sources/AllEditorPagesView.swift`, `shim/runtime/native-pages.ts` |
 | Mock of the native side for Playwright | `scripts/dev/mock-office.js` (pageImage via poppler `pdftoppm`) |
+| **Native writing screen (§7)** | `ieumoffice-ios/.../ios/Sources/AllEditorPdfNative.swift`; opened by `office.rs` `AEFiles/openPdfNative`, `shim/runtime/native-files.ts openNativePdf`, `shim/home/home.ts openPath`; `fs.ts deviceRef / changedOnDevice` |
 
 (`...` = `apps/mobile/src-tauri/plugins/tauri-plugin-ieum-mobile`.)
 
@@ -202,3 +227,58 @@ Decision: on the iPad a PDF opens in a native screen, not the web editor. The we
 - Not done yet: templates, zoom writing, shapes, signatures; rotated-page ink; incremental save (PDFKit rewrites the
   whole file).
 - Status: written; **Swift unverified until CI builds it and the user tries it on the iPad**.
+
+## 8. Next work queue for the native screen (user's order, 2026-11-30) — GoodNotes' general functions
+
+All in `AllEditorPdfNative.swift` unless noted; keep the GoodNotes layout (top bar, tool bar, ⋯ 더 보기 menu).
+1. **Pencil double tap → eraser and back; 2-finger tap undo, 3-finger tap redo.** `UIPencilInteraction` on the
+   controller's view (`pencilInteractionDidTap` → toggle `.eraser` / last tool; respect
+   `UIPencilInteraction.preferredTapAction`). Tap recognizers on `pdfView` (`numberOfTouchesRequired` 2 / 3,
+   `cancelsTouchesInView = false`) → `undoTapped` / `redoTapped`. (Today `AllEditorDialogs.swift aeInstallPencilTap`
+   posts the tap to the web only.)
+2. **Shapes (draw and hold).** On `canvasViewDidEndUsingTool`, or better a hold timer while the stroke is drawn
+   (PKCanvasView gives no live points: use a `UILongPressGestureRecognizer` with `allowedTouchTypes` pencil, or
+   check the last stroke when the tool ends and the Pencil stood still ≥0.5 s): recognise like
+   `shim/runtime/pdf-pencil.ts recognize()` (line / ellipse / rectangle / triangle / polygon — port that function), then
+   replace the last `PKStroke` with one whose `PKStrokePath` follows the shape. Also a 도형 tool button.
+3. **확대 쓰기 (zoom window).** A movable, resizable box on the page + a bottom pad (a `PKCanvasView` at the box's
+   scale); strokes in the pad are scaled into the page canvas (`PKDrawing.transformed(using:)` and append). The web
+   version's behaviour to copy: `pdf-pencil.ts` "확대 쓰기" block (uniform scale, corner resize, −/+, auto advance).
+4. **Page templates on 페이지 추가**: a menu (빈 종이 / 줄 / 모눈 / 점) → draw the paper into the new page: create the
+   blank `PDFPage`, then a PDF of one page from `shim/runtime/notebook-paper.ts paperOps` (port the ops to Swift or
+   render with `UIGraphicsPDFRenderer`) and insert that page instead.
+5. **Image insert** (photo picker → a stamp annotation with the image, movable) and **laser pointer** (a temporary
+   fading stroke layer, not saved).
+6. **Document tabs**: the native screen covers the web tabs; add a tab strip of open PDFs (keep several
+   `PDFDocument`s, switch the view's document), or close to home to switch.
+7. Later: handwriting search (Vision on page canvases), templates for whole notebooks, signatures, rotated-page ink
+   (convert with the page's rotation), incremental save in Swift (write only new objects + xref, like
+   `pdf-append.ts`) if the whole-file write is too slow on the device.
+
+Device checklist for each step: open a 200 MB PDF and a small one; page through; pinch 100→400 %; write with the
+Pencil (finger must scroll); erase / lasso old strokes; save (홈) and reopen in the screen and in 편집기 (strokes in
+colour in both); 진단 정보 timings.
+- 2026-11-30, device (build 444): native screen opens a 3341-page PDF in 0.7 s; save of 107 strokes took **11 s**
+  (PDFKit whole-file write); user: strokes not sharp. Fixes: (1) **quick save** — with only ink changed, the screen
+  sends the changed pages' strokes (PDF space) to the home page (`callAsyncJavaScript` → `home.ts __aeNativeSaveInk` →
+  `pdf-append.ts __aeAppendInk`), which replaces those pages' Ink annotations (`buildAppend(..., dropInkOn)`) and
+  appends the update (`appendFileRaw`); anything else (pages, bookmarks, text marks/boxes: `structural`) still uses
+  the whole write. Test `scripts/dev/pdf/t-native-ink-save.js` (2 Ink → 4, +2.8 KB, renders). (2) **sharp ink** — each
+  page canvas's contentScaleFactor follows the PDFView zoom (`sharpen`, ≤48 MP per page) on `PDFViewScaleChanged`.
+  Device-unverified.
+- 2026-11-30, user: mic missing in the top row (bookmark → right side, 🎤 in its place); keep the app's tabs and open
+  the AI on the left. Done:
+  - `shim/runtime/native-host.ts` (pdf frame): unless `?web=1` (or phone / `alleditor.nativePdf`='0'), the frame
+    hides the editor's ribbon and page area (`html.ae-native-host`), keeps `.ai-dock`, calls `openNativePdf(rel,
+    title, dir, id)` (id = the document path) and sends `aeNativePdf` {place, id, rect (right of the AI dock), visible}
+    every change, {close} on pagehide. It obeys {type:'ae-native-pdf', id, action}: ai (`__aeSetAiOpen`, App.tsx
+    pair), editor (reload with ?web=1), saved (size). native-pages.ts stays off in a hosted frame.
+  - Swift: `openPdfNative` with `embedded` adds the controller as a child over the web view (`AEPdfNative.hosts[id]`),
+    `AENativePdfHandler` places/hides it and closes it (saving first). Top row: ‹ (home tab) ▦ 🔍 ⇪ 🎤 ✨AI … ↶ ↷ 🔖 ⊕
+    ✎̸ ⋯. 🎤 = `AEDictation` with a native listener: the words go into a text box (where 글상자 last tapped, else the
+    page middle; the next one under it). Quick save now `__aeNativeSaveInk(rel, dir, id, size, pages)`.
+  - home.ts no longer opens PDFs full screen; it only provides `__aeNativeSaveInk` and activates home on 'home'.
+  - mock: `AEFiles/openPdfNative` answers ok; test `scripts/dev/pdf/t-native-host.js` (rect 360→34 with AI
+    toggle, editor reload). Swift unverified until CI (merge) and the device.
+- 2026-11-30, user on the native screen (build ≥ 444): "이전에 비해서는 매우 빨라졌고 화면의 혼란도 없다" — the
+  native direction confirmed on the device.

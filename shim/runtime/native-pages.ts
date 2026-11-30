@@ -108,7 +108,8 @@ function tick() {
   // the editor has laid them out at the new zoom
   if (g.__aePinching?.() || penDown) return
   const sc = document.querySelector<HTMLElement>('.pdf-scroll')
-  if (!h || !sc || switchedOff() || !visibleTab() || !bigDoc() || document.querySelector('.pdf-night')) {
+  // the writing screen hosts this tab (native-host.ts): no pages of the editor's own are shown
+  if (!h || !sc || switchedOff() || !visibleTab() || !bigDoc() || document.querySelector('.pdf-night') || document.documentElement.classList.contains('ae-native-host')) {
     if (h) off()
     // the web draws again (night mode or switched off while the app drew)
     if (mode === 'embed' && visibleTab()) { mode = 'off'; dispatchEvent(new Event('ae-native-mode')) }

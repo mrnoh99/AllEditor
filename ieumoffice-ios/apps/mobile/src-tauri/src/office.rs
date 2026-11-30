@@ -529,6 +529,11 @@ fn handle<R: Runtime>(app: &AppHandle<R>, req: Request<Vec<u8>>) -> Response<Vec
                     "path": path.to_string_lossy(),
                     "title": q.get("title").cloned().unwrap_or_default(),
                     "coordinated": coordinated,
+                    // the tab hosting it (shim/runtime/native-host.ts) and where the file is for the quick save
+                    "id": q.get("id").cloned().unwrap_or_default(),
+                    "embedded": q.get("embedded").map(|v| v == "1").unwrap_or(false),
+                    "rel": q.get("path").cloned().unwrap_or_default(),
+                    "dir": dir,
                 }))
             });
             return json_response(result);

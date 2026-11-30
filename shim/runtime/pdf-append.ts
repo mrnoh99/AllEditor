@@ -14,6 +14,7 @@ import {
 } from 'pdf-lib'
 import fs, { remoteAppendTarget } from './fs'
 import { note } from './diag'
+import { readFileRange, appendFileBytes } from './native-files'
 import { PAPERS, paperOps, type Paper } from './notebook-paper'
 
 type Handle = { read(buf: Uint8Array, offset: number, length: number, position: number): Promise<{ bytesRead: number }>; close(): Promise<void> }
@@ -265,7 +266,7 @@ export type AppendDelete = { pageIndex: number; objNum: number }
  */
 export const appendTimes = { load: 0, build: 0 }
 /** `cacheKey`: the file (its path), whose index is kept for its next save; `done()` after the bytes are written keeps it */
-export async function buildAppend(h: Handle, size: number, pageIndices: number[], deletes: AppendDelete[], apply: AppendApply, cacheKey?: string): Promise<(Uint8Array & { done?: () => void }) | null> {
+export async function buildAppend(h: Handle, size: number, pageIndices: number[], deletes: AppendDelete[], apply: AppendApply, cacheKey?: string, dropInkOn?: number[]): Promise<(Uint8Array & { done?: () => void }) | null> {
   const t0 = performance.now()
   const ctx = PDFContext.create()
   const doc = new Doc(new Reader(h, size), ctx)
@@ -293,6 +294,19 @@ export async function buildAppend(h: Handle, size: number, pageIndices: number[]
       const arr = await doc.get(annots.objectNumber)
       if (!(arr instanceof PDFArray)) return null
       changed.add(annots.objectNumber)
+    }
+  }
+  // the writing screen rewrites a page's whole ink: its Ink annotations leave the page's /Annots (AllEditorPdfNative.swift)
+  for (const i of dropInkOn ?? []) {
+    const p = pages.get(i)
+    const arr = p?.dict.lookupMaybe(PDFName.of('Annots'), PDFArray)
+    if (!arr) continue
+    const refs = arr.asArray()
+    for (let k = refs.length - 1; k >= 0; k--) {
+      const r = refs[k]
+      if (!(r instanceof PDFRef)) continue
+      const o = await doc.get(r.objectNumber)
+      if (o instanceof PDFDict && o.get(PDFName.of('Subtype'))?.toString() === '/Ink') arr.remove(k)
     }
   }
   // removals: the annotation's reference (and its pop-up's) leaves the page's /Annots
@@ -512,4 +526,60 @@ let lastAppend: { path: string; oldSize: number; tail: Uint8Array } | null = nul
     const v = root instanceof PDFDict ? root.get(PDFName.of('AENotebook')) : undefined
     return v ? String(v.toString()).slice(1) : null
   } catch { return null } finally { await h?.close?.().catch?.(() => {}) }
+}
+
+// ---- 필기 화면 (AllEditorPdfNative.swift): its pen strokes saved as an update at the end of the file ----
+// The screen sends, for each page whose ink changed, all its strokes (PDF space): the page's Ink annotations are
+// replaced by them. A few kilobytes are written instead of the whole file (PDFKit's own write took 11 s on 200 MB).
+type InkStroke = { pts: number[]; color: number[]; width: number; marker?: boolean }
+const n2 = (v: number) => (Math.round(v * 100) / 100).toString()
+;(globalThis as any).__aeAppendInk = async (rel: string, dir: string, size: number, pages: Array<{ index: number; strokes: InkStroke[] }>): Promise<{ ok: boolean; size?: number; error?: string; ms?: number }> => {
+  const t0 = Date.now()
+  try {
+    const h: Handle = {
+      async read(buf, offset, length, position) { const got = await readFileRange(rel, position, length, dir); buf.set(got, offset); return { bytesRead: got.length } },
+      async close() {},
+    }
+    const indices = pages.map((p) => p.index)
+    const bytes = await buildAppend(h, size, indices, [], (pdfDoc, pageOf) => {
+      const ctx = pdfDoc.context
+      for (const pg of pages) {
+        const page = pageOf(pg.index) as { ref: PDFRef; node: PDFDict } | undefined
+        if (!page) continue
+        for (const s of pg.strokes) {
+          if (s.pts.length < 4) continue
+          const xs = s.pts.filter((_, i) => i % 2 === 0), ys = s.pts.filter((_, i) => i % 2 === 1)
+          let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
+          for (const x of xs) { if (x < x0) x0 = x; if (x > x1) x1 = x }
+          for (const y of ys) { if (y < y0) y0 = y; if (y > y1) y1 = y }
+          const pad = s.width + 2
+          const rect = [x0 - pad, y0 - pad, x1 + pad, y1 + pad]
+          const [r, g, b] = s.color
+          const ops = [`${n2(s.width)} w 1 J 1 j ${n2(r ?? 0)} ${n2(g ?? 0)} ${n2(b ?? 0)} RG`, `${n2(xs[0]!)} ${n2(ys[0]!)} m`]
+          for (let i = 1; i < xs.length; i++) ops.push(`${n2(xs[i]!)} ${n2(ys[i]!)} l`)
+          ops.push('S')
+          if (s.marker) ops.unshift('/AEHL gs')
+          const ap = ctx.stream(ops.join('\n'), {
+            Type: 'XObject', Subtype: 'Form', BBox: rect,
+            ...(s.marker ? { Resources: { ExtGState: { AEHL: { Type: 'ExtGState', CA: 0.35, ca: 0.35, BM: 'Multiply' } } } } : {}),
+          })
+          const annot = ctx.obj({
+            Type: 'Annot', Subtype: 'Ink', Rect: rect, C: [r ?? 0, g ?? 0, b ?? 0], F: 4, P: page.ref, BS: { W: s.width },
+            AP: { N: ctx.register(ap) }, InkList: [s.pts.map((v) => Math.round(v * 100) / 100)],
+          })
+          const ref = ctx.register(annot)
+          const arr = page.node.lookupMaybe(PDFName.of('Annots'), PDFArray)
+          if (arr) arr.push(ref); else page.node.set(PDFName.of('Annots'), ctx.obj([ref]))
+        }
+      }
+    }, 'native:' + rel, indices)
+    if (!bytes) return { ok: false, error: 'not appendable' }
+    await appendFileBytes(rel, bytes, size, dir)
+    bytes.done?.()
+    note(`필기 화면 덧붙여 저장: ${pages.length}쪽, ${bytes.length} B, ${Date.now() - t0} ms`)
+    return { ok: true, size: size + bytes.length, ms: Date.now() - t0 }
+  } catch (e) {
+    note(`필기 화면 덧붙여 저장 실패: ${String((e as Error)?.message ?? e).slice(0, 160)}`)
+    return { ok: false, error: String((e as Error)?.message ?? e) }
+  }
 }

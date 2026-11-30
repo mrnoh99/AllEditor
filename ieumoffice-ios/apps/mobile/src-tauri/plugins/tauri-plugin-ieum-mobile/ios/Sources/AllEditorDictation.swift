@@ -15,6 +15,8 @@ import WebKit
 final class AEDictation: NSObject {
     static let shared = AEDictation()
     weak var webView: WKWebView?
+    /// the writing screen listening (AllEditorPdfNative.swift): the words come to it instead of the web page
+    var nativeListener: ((String, Bool) -> Void)?
     private let engine = AVAudioEngine()
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
@@ -58,7 +60,10 @@ final class AEDictation: NSObject {
         try engine.start()
         task = recognizer.recognitionTask(with: req) { [weak self] result, error in
             guard let self else { return }
-            if let r = result { self.post(["type": "ae-dictation", "text": r.bestTranscription.formattedString, "final": r.isFinal]) }
+            if let r = result {
+                if let l = self.nativeListener { let t = r.bestTranscription.formattedString, f = r.isFinal; DispatchQueue.main.async { l(t, f) } }
+                else { self.post(["type": "ae-dictation", "text": r.bestTranscription.formattedString, "final": r.isFinal]) }
+            }
             if error != nil || result?.isFinal == true {
                 if let e = error, result == nil { self.post(["type": "ae-dictation", "error": e.localizedDescription, "final": true]) }
                 self.cleanup()
