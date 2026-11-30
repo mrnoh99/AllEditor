@@ -314,6 +314,9 @@ function flushInk(): number {
   return true
 }
 // another stroke postpones it; anything else (a finger, a key, another tool, a save, leaving) puts the strokes in first
+// 진단 정보: how long a page of a big PDF took to draw (the first 15 of a tab)
+let pageNotes = 0
+;(window as any).__aeNotePageRender = (pageNo: number, ms: number) => { if (bigDoc() && pageNotes++ < 15) note(`페이지 ${pageNo} 그리기: ${Math.round(ms)} ms`) }
 const waitingInk = () => held.length + penWaiting.length
 window.addEventListener('pointerdown', (e) => {
   if (!waitingInk()) return

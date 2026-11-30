@@ -459,6 +459,9 @@ let lastAppend: { path: string; oldSize: number; tail: Uint8Array } | null = nul
   } catch { return null }
 }
 
+// no OCR engine in the app: the PDF editor's automatic recognition pass does not run (App.tsx edit)
+;(globalThis as any).__aeNoOcr = true
+
 // ---- 필기 노트 (notebook-paper.ts) ----
 /** a page added to a notebook (save-pdf.ts appendBlankPages) gets the notebook's paper */
 ;(globalThis as any).__aeNotebookPage = (doc: any, page: any) => {
