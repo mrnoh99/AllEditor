@@ -127,11 +127,11 @@ export function installNativeHost() {
   const id = path
   const ref = deviceRef(path)
   const title = path.split('/').pop() ?? ''
-  let opened = false, last = ''
+  let opened = false, last = '', ribbonSent = false
+  const visibleFrame = () => { try { const fe = window.frameElement as HTMLElement | null; return !(fe && (fe.hidden || fe.offsetParent === null)) } catch { return true } }
   void openNativePdf(ref.rel, title, ref.dir, id).then((ok) => {
     if (!ok) { g.__aeNativeHosted = false; document.documentElement.classList.remove('ae-native-host'); note('필기 화면을 열지 못해 편집기로 엽니다'); return }
     opened = true
-    try { handler()?.postMessage({ action: 'ribbon', id, on: true }) } catch {}
   })
   const place = () => {
     const h = handler()
@@ -140,6 +140,11 @@ export function installNativeHost() {
       const dock = document.querySelector<HTMLElement>('.ai-dock')
       let visible = !document.hidden && !document.querySelector(DIALOGS) // a web dialog needs the screen's place
       try { const fe = window.frameElement as HTMLElement | null; if (fe && (fe.hidden || fe.offsetParent === null)) visible = false } catch {}
+      // the ribbon is only there once the editor has the document (a big file takes a while): until then the screen
+      // keeps its own tools, and they go away when the ribbon shows
+      const rbEl = document.querySelector<HTMLElement>('.ribbon')?.getBoundingClientRect()
+      const ribbonOn = !!rbEl && rbEl.height > 20 && visibleFrame()
+      if (ribbonOn !== ribbonSent) { ribbonSent = ribbonOn; try { h.postMessage({ action: 'ribbon', id, on: ribbonOn }) } catch {} }
       const m = main?.getBoundingClientRect() ?? { left: 0, top: 0, right: innerWidth, bottom: innerHeight }
       const left = dock ? Math.max(m.left, dock.getBoundingClientRect().right) : m.left
       const [fx, fy] = frameOffset()
