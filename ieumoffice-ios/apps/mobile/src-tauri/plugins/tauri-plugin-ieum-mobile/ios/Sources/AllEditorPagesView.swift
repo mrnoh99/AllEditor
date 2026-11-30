@@ -80,6 +80,17 @@ final class AENativePages: NSObject, WKScriptMessageHandler {
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let m = message.body as? [String: Any], let wv = webView else { return }
+        // stage 2: a pinch going on (shim/runtime/pinch.ts): the whole page layer zoomed with the fingers about their
+        // point, as the editor stretches its own pages; laid out anew with the next ordinary message
+        if let pz = m["pinch"] as? [Double], pz.count == 3 {
+            guard let c = container else { return }
+            let k = CGFloat(pz[0]), o = CGPoint(x: pz[1], y: pz[2]), mid = CGPoint(x: c.bounds.midX, y: c.bounds.midY)
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            c.transform = CGAffineTransform(translationX: o.x - mid.x, y: o.y - mid.y).scaledBy(x: k, y: k).translatedBy(x: mid.x - o.x, y: mid.y - o.y)
+            CATransaction.commit()
+            return
+        }
         guard (m["on"] as? Bool) == true else { teardown(report: true); return }
         guard let k = m["key"] as? String, let d = AEPageDocs.shared.current(key: k) else {
             teardown(report: false); report("none", "the document is not open on the device yet"); return
@@ -105,7 +116,11 @@ final class AENativePages: NSObject, WKScriptMessageHandler {
             container = c
         }
         guard let c = container else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        c.transform = .identity
         c.frame = CGRect(origin: .zero, size: host?.contentSize ?? c.bounds.size)
+        CATransaction.commit()
         let moving = (m["moving"] as? Bool) ?? false
         var keep = Set<Int>()
         for case let p as [Double] in (m["pages"] as? [Any]) ?? [] where p.count == 5 {
@@ -131,7 +146,7 @@ final class AENativePages: NSObject, WKScriptMessageHandler {
             let turned = page.rotation % 180 != 0
             let ratio = turned ? box.width / max(1, box.height) : box.height / max(1, box.width)
             let img = page.thumbnail(of: CGSize(width: 360, height: (360 * ratio).rounded()), for: .cropBox)
-            DispatchQueue.main.async { cell?.thumb.image = img }
+            DispatchQueue.main.async { if let cell, (cell.thumb.image?.size.width ?? 0) < img.size.width { cell.thumb.image = img } }
         }
         return cell
     }
@@ -154,6 +169,19 @@ final class AENativePages: NSObject, WKScriptMessageHandler {
                 cell.tiles.set(page: page, size: frame.size)
                 cell.tiles.layer.contents = nil
                 cell.tiles.setNeedsDisplay()
+                // a zoomed page: a sharper picture under the tiles while they are drawn again (half the screen's
+                // resolution, at most 1400 px), so the page never goes back to the small first one
+                let want = min(1400, frame.width * UIScreen.main.scale * 0.5)
+                if want > 380 && (cell.thumb.image?.size.width ?? 0) < want * 0.9 {
+                    let size = frame.size
+                    thumbQueue.async { [weak cell] in
+                        let img = page.thumbnail(of: CGSize(width: want, height: (want * size.height / max(1, size.width)).rounded()), for: .cropBox)
+                        DispatchQueue.main.async {
+                            guard let cell, cell.laidSize == size else { return }
+                            cell.thumb.image = img
+                        }
+                    }
+                }
             }
         }
         CATransaction.commit()

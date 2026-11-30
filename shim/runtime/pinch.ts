@@ -10,16 +10,34 @@ export function installPinchZoom(doc: Document = document) {
   // the PDF editor, the GoodNotes way: while the fingers move, the pages are only stretched (a CSS transform, nothing
   // redrawn); when they lift, the zoom is set once, anchored where they were (App.tsx __aeZoomTo). Each zoom step
   // used to redraw every page and the whole editor on the way (0.4 s each on an iPad with a big PDF)
-  let pdfPinch: { el: HTMLElement; start: number; total: number; x: number; y: number } | null = null
+  let pdfPinch: { el: HTMLElement; start: number; total: number; x: number; y: number; ox: number; oy: number } | null = null
   const pdfRows = () => (doc.querySelector('.pdf-row')?.parentElement as HTMLElement | null) ?? null
   // native pages (native-pages.ts) are only scaled while this says so, and laid out anew once it stops: the fingers
   // moving, and a moment after (the editor lays the pages out at the new zoom)
-  let pinchEndAt = 0
-  ;((doc.defaultView ?? window) as any).__aePinching = () => !!pdfPinch || performance.now() - pinchEndAt < 450
+  let pinchEndAt = 0, zoomWanted = 0, zoomBefore = 0
+  const win = (doc.defaultView ?? window) as any
+  // still "pinching" after the fingers lift until the editor shows the new zoom (at most 1.5 s), so the app keeps its
+  // zoomed pages until the editor's pages are where they will stay
+  win.__aePinching = () => {
+    if (pdfPinch) return true
+    const t = performance.now() - pinchEndAt
+    if (t > 1500) return false
+    if (t < 100) return true
+    // the zoom asked for may be clamped by the editor: any change from before the pinch counts
+    return zoomWanted > 0 && Math.abs((Number(win.__aePdfZoom?.()) || 1) - zoomBefore) < 1e-4
+  }
+  /** native pages, stage 2 (native-pages.ts, AllEditorPagesView.swift): the app zooms its page layer with the fingers,
+   *  about the same point as the pages here, in the scroller's content coordinates */
+  const tellApp = (k: number) => {
+    const p = pdfPinch
+    try { if (p) win.webkit?.messageHandlers?.aePages?.postMessage({ pinch: [k, p.ox, p.oy] }) } catch {}
+  }
   const endPdfPinch = () => {
     const p = pdfPinch; pdfPinch = null
     if (!p) return
     pinchEndAt = performance.now()
+    zoomBefore = Number(win.__aePdfZoom?.()) || 1
+    zoomWanted = Math.abs(Math.log(p.total)) > 0.01 ? zoomBefore * p.total : 0
     p.el.style.transform = ''; p.el.style.transformOrigin = ''; p.el.style.willChange = ''
     const g = (doc.defaultView ?? window) as any
     const cur = Number(g.__aePdfZoom?.()) || 1
@@ -37,6 +55,7 @@ export function installPinchZoom(doc: Document = document) {
     if (pdfPinch) {
       pdfPinch.total = Math.min(8, Math.max(0.2, d / pdfPinch.start))
       pdfPinch.el.style.transform = `scale(${pdfPinch.total})`
+      tellApp(pdfPinch.total)
       return
     }
     const scale = d / last
@@ -64,7 +83,10 @@ export function installPinchZoom(doc: Document = document) {
       const x = (e.touches[0].clientX + e.touches[1].clientX) / 2, y = (e.touches[0].clientY + e.touches[1].clientY) / 2
       const r = rows.getBoundingClientRect()
       rows.style.transformOrigin = `${x - r.left}px ${y - r.top}px`; rows.style.willChange = 'transform'
-      pdfPinch = { el: rows, start: last, total: 1, x, y }
+      // the same point in the scroller's content (where the app's page layer lives)
+      const sc = rows.closest('.pdf-scroll') as HTMLElement | null, sr = sc?.getBoundingClientRect()
+      const ox = sc && sr ? x - sr.left - sc.clientLeft + sc.scrollLeft : 0, oy = sc && sr ? y - sr.top - sc.clientTop + sc.scrollTop : 0
+      pdfPinch = { el: rows, start: last, total: 1, x, y, ox, oy }
     }
     release()
     for (const t of Array.from(e.touches)) if (t.target && !held.includes(t.target)) {
