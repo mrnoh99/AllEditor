@@ -1,4 +1,5 @@
 import { note } from './diag'
+import { devicePageUrl } from './fs'
 // PDF + Apple Pencil (iPad). The PDF editor already has a freehand ink tool (주석 › 자유 그리기) whose strokes are
 // saved into the PDF as ink annotations. This layer makes it work the iPad way:
 //  - a pen button floats on the page: one tap arms / disarms the ink tool (it opens the 주석 tab when needed)
@@ -87,6 +88,9 @@ html:not([data-device='phone']) #ae-pen,html:not([data-device='phone']) #ae-hl,h
 .ae-palette .sep{width:1px;height:28px;background:rgba(128,128,128,.3)}
 .ae-pen-layer{position:fixed;left:0;top:0;width:100vw;height:100vh;z-index:1300;pointer-events:none}
 .ae-rb-more,.ae-rb-pre{display:contents}
+/* a page's picture fills its page: after a zoom the last one is shown stretched until the sharp one replaces it */
+.pdf-page-content > canvas,.pdf-page-content > img.ae-native-page{width:100% !important;height:100% !important}
+.pdf-page-content > img.ae-native-page{position:absolute;left:0;top:0}
 .ae-rb-quick{display:none;align-items:center;gap:4px;padding:0 6px;margin:0 2px;border-left:1px solid rgba(128,128,128,.25);border-right:1px solid rgba(128,128,128,.25)}
 .ae-rb-quick.on{display:flex}
 .ae-rb-quick button{width:30px;height:30px;border-radius:8px;border:1px solid transparent;background:none;padding:0;display:flex;align-items:center;justify-content:center}
@@ -358,6 +362,46 @@ function flushInk(): number {
   return true
 }
 // another stroke postpones it; anything else (a finger, a key, another tool, a save, leaving) puts the strokes in first
+// a big PDF's pages drawn by the iPad itself (PDFKit, AllEditorPages.swift): the address of a page's picture, or null
+// to let pdf.js draw it (another document, or the app's drawing failed twice: it is not asked again in this tab)
+let nativeFails = 0
+;(window as any).__aeNativePage = (pageIndex: number, width: number): string | null => {
+  if (nativeFails >= 2 || !bigDoc()) return null
+  return devicePageUrl(docPath(), pageIndex, width)
+}
+;(window as any).__aeNativePageFailed = () => { nativeFails++ }
+// the stroke being written is drawn by the iPad itself (AllEditorInk.swift, message "aeInk"): where the pages are on
+// the screen, the pen's color and width, and whether the pen is out in this tab, sent whenever one of them changes
+let inkSent = ''
+function sendInkState() {
+  const h = (window as any).webkit?.messageHandlers?.aeInk
+  if (!h) return
+  let msg: { on: boolean; rect?: number[]; color?: number[]; width?: number } = { on: false }
+  try {
+    const fe = window.frameElement as HTMLElement | null
+    const shown = !document.hidden && (!fe || (!fe.hidden && fe.offsetParent !== null))
+    const sc = document.querySelector('.pdf-scroll')
+    if (shown && sc && inkArmed() && !hlOn && !eraserOn && !lassoOn && !readMode && !(window as any).__aeZoomOpen?.()) {
+      const r = sc.getBoundingClientRect()
+      let x = r.left, y = r.top
+      // the editor's frame inside the home page's: their offsets, up to a page this one cannot see into
+      let w: Window = window
+      try { while (w !== w.top && w.frameElement) { const fr = (w.frameElement as HTMLElement).getBoundingClientRect(); x += fr.left; y += fr.top; w = w.parent } } catch {}
+      const g = window as any, c = (() => { try { return g.__aeDrawColor?.() } catch { return null } })()
+      msg = { on: true, rect: [x, y, r.width, r.height], color: Array.isArray(c) ? c.slice(0, 3) : [0.86, 0.22, 0.18], width: (Number(g.__aePenWidth) || 2) * (Number(g.__aePdfZoom?.()) || 1) }
+    }
+  } catch {}
+  const s = JSON.stringify(msg)
+  if (s === inkSent) return
+  inkSent = s
+  try { h.postMessage(msg) } catch {}
+}
+let inkSoon = 0
+const sendInkSoon = () => { if (!inkSoon) inkSoon = requestAnimationFrame(() => { inkSoon = 0; sendInkState() }) }
+addEventListener('scroll', sendInkSoon, true)
+addEventListener('resize', sendInkSoon)
+document.addEventListener('visibilitychange', sendInkSoon)
+setInterval(sendInkState, 1000) // a tab shown or hidden by the home page
 // 진단 정보: how long a page of a big PDF took to draw (the first 15 of a tab)
 let pageNotes = 0
 ;(window as any).__aeNotePageRender = (pageNo: number, ms: number) => { if (bigDoc() && pageNotes++ < 15) note(`페이지 ${pageNo} 그리기: ${Math.round(ms)} ms`) }
@@ -926,6 +970,7 @@ export function installPdfPencil() {
       er.setAttribute('aria-label', eraserOn ? (ko ? '지우개 끄기' : 'Eraser off') : (ko ? '지우개 (선을 문질러 지우기)' : 'Eraser (rub out strokes)'))
       er.setAttribute('aria-pressed', String(eraserOn))
       placeRibbon()
+      sendInkSoon()
     }
     let raf = 0
     new MutationObserver(() => { cancelAnimationFrame(raf); raf = requestAnimationFrame(sync) })
