@@ -80,6 +80,12 @@ html:not([data-device='phone']) #ae-pen,html:not([data-device='phone']) #ae-hl,h
 .ae-pick-ask button.yes{background:#ff3b30;border-color:#ff3b30;color:#fff;font-weight:600}
 .ae-lasso-line{position:fixed;inset:0;z-index:1450;pointer-events:none;width:100vw;height:100vh}
 .ae-lasso-box{position:fixed;z-index:1460;border:2px dashed #0a84ff;border-radius:6px;background:rgba(10,132,255,.06);touch-action:none;cursor:move}
+.ae-lasso-box .ae-ls-scale,.ae-lasso-box .ae-ls-rot{position:absolute;width:24px;height:24px;border-radius:12px;background:#fff;border:2px solid #0a84ff;box-shadow:0 1px 4px rgba(0,0,0,.25);touch-action:none}
+.ae-lasso-box .ae-ls-scale{right:-13px;bottom:-13px;cursor:nwse-resize}
+.ae-lasso-box .ae-ls-rot{left:calc(50% - 12px);top:-40px;cursor:grab}
+.ae-lasso-box .ae-ls-rot::after{content:'';position:absolute;left:9px;top:22px;width:2px;height:16px;background:#0a84ff}
+.ae-pick-ask .ae-ls-dot{width:24px;height:24px;border-radius:12px;border:1px solid rgba(0,0,0,.2);padding:0;min-width:0}
+.ae-pick-ask .ae-ls-sep{width:1px;height:22px;background:rgba(128,128,128,.35)}
 .ae-palette{position:fixed;z-index:10003;display:flex;gap:6px;align-items:center;padding:8px;border-radius:16px;
   background:var(--chrome-bg,var(--surface,#fff));color:inherit;border:1px solid rgba(128,128,128,.3);box-shadow:0 10px 32px rgba(0,0,0,.22)}
 .ae-palette button{width:40px;height:40px;border-radius:12px;border:1px solid transparent;background:none;color:inherit;display:flex;align-items:center;justify-content:center;padding:0}
@@ -1603,17 +1609,50 @@ export function installPdfPencil() {
       const r = sel.rect, pad = 6
       boxEl = document.createElement('div'); boxEl.className = 'ae-lasso-box'
       Object.assign(boxEl.style, { left: `${r.left - pad}px`, top: `${r.top - pad}px`, width: `${r.width + pad * 2}px`, height: `${r.height + pad * 2}px` })
+      const scaleH = document.createElement('div'); scaleH.className = 'ae-ls-scale'
+      const rotH = document.createElement('div'); rotH.className = 'ae-ls-rot'
+      boxEl.append(scaleH, rotH)
       document.body.append(boxEl)
-      // dragging the box moves what it holds
-      let from: [number, number] | null = null, id = -1
-      boxEl.addEventListener('pointerdown', (e) => { e.stopPropagation(); e.preventDefault(); from = [e.clientX, e.clientY]; id = e.pointerId; try { boxEl!.setPointerCapture(e.pointerId) } catch {} ; menu?.remove(); menu = null })
-      boxEl.addEventListener('pointermove', (e) => { if (!from || e.pointerId !== id) return; e.stopPropagation(); boxEl!.style.transform = `translate(${e.clientX - from[0]}px, ${e.clientY - from[1]}px)` })
+      // dragging the box moves what it holds; its corner makes it bigger or smaller (from the opposite corner), the
+      // handle above it turns it (about its middle) — as GoodNotes' lasso
+      let from: [number, number] | null = null, id = -1, mode: 'move' | 'scale' | 'rot' = 'move'
+      const anchor = (): [number, number] => [r.left, r.top]
+      const middle = (): [number, number] => [r.left + r.width / 2, r.top + r.height / 2]
+      const scaleOf = (x: number, y: number) => {
+        const [ax, ay] = anchor()
+        return Math.max(0.1, Math.hypot(x - ax, y - ay) / Math.max(1, Math.hypot(from![0] - ax, from![1] - ay)))
+      }
+      const turnOf = (x: number, y: number) => {
+        const [mx, my] = middle()
+        let d = (Math.atan2(y - my, x - mx) - Math.atan2(from![1] - my, from![0] - mx)) * 180 / Math.PI
+        // close to a right angle or none: snapped to it, as GoodNotes does
+        for (const q of [0, 90, 180, -90, -180, 270, -270]) if (Math.abs(d - q) < 4) d = q
+        return d
+      }
+      boxEl.addEventListener('pointerdown', (e) => {
+        e.stopPropagation(); e.preventDefault()
+        from = [e.clientX, e.clientY]; id = e.pointerId
+        mode = e.target === scaleH ? 'scale' : e.target === rotH ? 'rot' : 'move'
+        try { boxEl!.setPointerCapture(e.pointerId) } catch {}
+        menu?.remove(); menu = null
+      })
+      boxEl.addEventListener('pointermove', (e) => {
+        if (!from || e.pointerId !== id) return
+        e.stopPropagation()
+        if (mode === 'move') { boxEl!.style.transform = `translate(${e.clientX - from[0]}px, ${e.clientY - from[1]}px)`; return }
+        if (mode === 'scale') { boxEl!.style.transformOrigin = `${pad}px ${pad}px`; boxEl!.style.transform = `scale(${scaleOf(e.clientX, e.clientY)})`; return }
+        boxEl!.style.transformOrigin = '50% 50%'; boxEl!.style.transform = `rotate(${turnOf(e.clientX, e.clientY)}deg)`
+      })
       const end = (e: PointerEvent) => {
         if (!from || e.pointerId !== id) return
         e.stopPropagation()
         const dx = e.clientX - from[0], dy = e.clientY - from[1]
+        const k = mode === 'scale' ? scaleOf(e.clientX, e.clientY) : 1, deg = mode === 'rot' ? turnOf(e.clientX, e.clientY) : 0
         from = null
-        if (Math.hypot(dx, dy) > 3 && sel) { g.__aeLassoMove?.(sel, dx, dy); lastPen = Date.now(); clear(); if (!bigDoc()) saveSoon() }
+        const done = () => { lastPen = Date.now(); clear(); if (!bigDoc()) saveSoon() }
+        if (mode === 'move' && Math.hypot(dx, dy) > 3 && sel) { g.__aeLassoMove?.(sel, dx, dy); done() }
+        else if (mode === 'scale' && Math.abs(k - 1) > 0.02 && sel) { const [ax, ay] = anchor(); g.__aeLassoTransform?.(sel, { k, cx: ax, cy: ay }); done() }
+        else if (mode === 'rot' && Math.abs(deg) > 0.5 && sel) { const [mx, my] = middle(); g.__aeLassoTransform?.(sel, { deg, cx: mx, cy: my }); done() }
         else { boxEl!.style.transform = ''; showMenu() }
       }
       boxEl.addEventListener('pointerup', end)
@@ -1625,13 +1664,27 @@ export function installPdfPencil() {
       menu?.remove()
       const ko = KO()
       menu = document.createElement('div'); menu.className = 'ae-pick-ask'
-      const label = document.createElement('span'); label.textContent = ko ? `${sel.items.length}개 선택 · 상자를 끌면 옮깁니다` : `${sel.items.length} selected · drag the box to move`
-      const no = document.createElement('button'); no.type = 'button'; no.textContent = ko ? '취소' : 'Cancel'
-      const del = document.createElement('button'); del.type = 'button'; del.className = 'yes'; del.textContent = ko ? '지우기' : 'Delete'
-      for (const bt of [no, del]) bt.addEventListener('pointerdown', (e) => e.stopPropagation(), true)
-      no.onclick = clear
-      del.onclick = () => { const n = g.__aeDeleteItems?.(sel!.items.filter((it: any) => it.drawingId || it.markupId || it.annot)); clear(); if (n && !bigDoc()) saveSoon() }
-      menu.append(label, no, del)
+      const label = document.createElement('span'); label.textContent = ko ? `${sel.items.length}개` : `${sel.items.length}`
+      label.title = ko ? '상자를 끌면 옮기고, 모서리로 크기, 위 손잡이로 돌립니다' : 'Drag to move, the corner to resize, the top handle to turn'
+      const btn = (t: string, run: () => void, cls = '') => { const b = document.createElement('button'); b.type = 'button'; b.textContent = t; if (cls) b.className = cls; b.addEventListener('pointerdown', (e) => e.stopPropagation(), true); b.onclick = run; return b }
+      const no = btn(ko ? '취소' : 'Cancel', clear)
+      const after = () => { lastPen = Date.now(); clear(); if (!bigDoc()) saveSoon() }
+      const colors = ((g.__aeDrawColors ?? []) as Array<{ name: string; rgb: [number, number, number] }>).map((c) => {
+        const b = btn('', () => { g.__aeLassoTransform?.(sel!, { color: c.rgb }); after() }, 'ae-ls-dot')
+        b.style.background = css(c.rgb); b.setAttribute('aria-label', c.name); return b
+      })
+      const sep = () => { const x = document.createElement('span'); x.className = 'ae-ls-sep'; return x }
+      const copy = btn(ko ? '복사' : 'Copy', () => {
+        clip = g.__aeLassoCopy?.(sel!) ?? []
+        clear(); markToast(ko ? '복사했습니다 · 올가미로 놓을 곳을 탭하세요' : 'Copied · tap with the lasso where it goes')
+      })
+      const dup = btn(ko ? '복제' : 'Duplicate', () => {
+        const items = g.__aeLassoCopy?.(sel!) ?? [], b = boxEl!.getBoundingClientRect()
+        if (items.length) g.__aeLassoPaste?.(items, b.left + b.width / 2 + 24, b.top + b.height / 2 + 24)
+        after()
+      })
+      const del = btn(ko ? '지우기' : 'Delete', () => { const n = g.__aeDeleteItems?.(sel!.items.filter((it: any) => it.drawingId || it.markupId || it.annot)); clear(); if (n && !bigDoc()) saveSoon() }, 'yes')
+      menu.append(label, ...colors, sep(), copy, dup, no, del)
       document.body.append(menu)
       const b = boxEl.getBoundingClientRect()
       menu.style.left = `${Math.max(8, Math.min(b.left + b.width / 2 - menu.offsetWidth / 2, innerWidth - menu.offsetWidth - 8))}px`
@@ -1659,9 +1712,31 @@ export function installPdfPencil() {
         drawing = null
         const loop = pts.slice()
         line?.remove(); line = null; poly = null
-        if (loop.length < 4) return
+        if (loop.length < 4 || Math.hypot(loop[loop.length - 1]![0] - loop[0]![0], loop[loop.length - 1]![1] - loop[0]![1]) < 8 && loop.every((q) => Math.hypot(q[0] - loop[0]![0], q[1] - loop[0]![1]) < 10)) {
+          // a tap: what was copied can be put there
+          if (clip.length) askPaste(loop[0]![0], loop[0]![1])
+          return
+        }
         void Promise.resolve(g.__aeLassoSelect?.(loop)).then((r: any) => { if (r && lassoOn) { sel = r; showSel() } else if (lassoOn) markToastLasso() })
       }
+    }
+    let clip: any[] = []
+    const askPaste = (x: number, y: number) => {
+      menu?.remove()
+      menu = document.createElement('div'); menu.className = 'ae-pick-ask'
+      const ko = KO()
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'yes'; b.textContent = ko ? '붙여넣기' : 'Paste'
+      const n = document.createElement('button'); n.type = 'button'; n.textContent = ko ? '취소' : 'Cancel'
+      for (const bt of [b, n]) bt.addEventListener('pointerdown', (e) => e.stopPropagation(), true)
+      b.onclick = () => { const k = g.__aeLassoPaste?.(clip, x, y); menu?.remove(); menu = null; if (k) { lastPen = Date.now(); if (!bigDoc()) saveSoon() } }
+      n.onclick = () => { menu?.remove(); menu = null }
+      menu.append(b, n); document.body.append(menu)
+      menu.style.left = `${Math.max(8, Math.min(x - menu.offsetWidth / 2, innerWidth - menu.offsetWidth - 8))}px`
+      menu.style.top = `${Math.max(8, y - menu.offsetHeight - 14)}px`
+    }
+    const markToast = (text: string) => {
+      const t = document.createElement('div'); t.className = 'ae-mark-toast'; t.textContent = text
+      document.body.append(t); setTimeout(() => t.remove(), 2200)
     }
     const markToastLasso = () => {
       const t = document.createElement('div'); t.className = 'ae-mark-toast'
