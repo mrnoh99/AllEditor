@@ -3,7 +3,7 @@ import UIKit
 import WebKit
 
 // Native pages (HANDOFF-PDF.md §4, stage 1): a big PDF's pages drawn by UIKit/PDFKit the way GoodNotes and the Files app
-// draw them — in tiles, sharp at any zoom — under the web page's own content. WebKit backs the PDF editor's scrolling
+// draw them — sharp at any zoom — under the web page's own content. WebKit backs the PDF editor's scrolling
 // element (.pdf-scroll) with a native UIScrollView; a container put at the back of that scroll view moves with it,
 // frame for frame, without any JavaScript while scrolling. The web keeps everything else on top: ink, annotations, the
 // text layer, the lasso, menus.
@@ -15,54 +15,22 @@ import WebKit
 // Answers to every frame: {type:'ae-pages', mode:'embed'|'none', reason}. Only on 'embed' does the web hide its own
 // page pictures; on 'none' it keeps drawing them, so nothing is lost if the scroll view cannot be found.
 
-/// CATiledLayer without its fade-in: a tile appears as soon as it is drawn, over the page's small picture
-final class AEFastTiledLayer: CATiledLayer {
-    override class func fadeDuration() -> CFTimeInterval { 0 }
-}
-
-/// a page's sharp drawing, tile by tile on background threads, at the size it has on the screen
-final class AETiledPageView: UIView {
-    override class var layerClass: AnyClass { AEFastTiledLayer.self }
-    private let lock = NSLock()
-    private var _page: PDFPage?
-    private var _size = CGSize.zero
-    func set(page: PDFPage, size: CGSize) {
-        lock.lock(); _page = page; _size = size; lock.unlock()
-    }
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        isOpaque = false
-        backgroundColor = .clear
-        isUserInteractionEnabled = false
-        contentScaleFactor = UIScreen.main.scale
-        let t = layer as! CATiledLayer
-        t.tileSize = CGSize(width: 512, height: 512)
-        t.levelsOfDetail = 1
-        t.levelsOfDetailBias = 0
-    }
-    required init?(coder: NSCoder) { fatalError() }
-    override func draw(_ rect: CGRect) {
-        lock.lock(); let page = _page, size = _size; lock.unlock()
-        guard let page, size.width > 0, let cg = UIGraphicsGetCurrentContext() else { return }
-        cg.setFillColor(UIColor.white.cgColor)
-        cg.fill(rect)
-        aeDrawPage(page, in: cg, size: size)
-    }
-}
-
-/// one page: its small picture (at once) and the tiled sharp drawing over it
+/// one page: its small picture (at once), and over it the part on the screen drawn at the screen's resolution once the
+/// pages stop moving (a CATiledLayer drew no tiles inside WebKit's scroll view on the iPad: pages stayed blurry or white)
 final class AEPageCell: UIView {
     let thumb = UIImageView()
-    let tiles = AETiledPageView(frame: .zero)
+    let detail = UIImageView()
     var index = -1
     var laidSize = CGSize.zero
+    var detailKey = ""
     override init(frame: CGRect) {
         super.init(frame: frame)
         isUserInteractionEnabled = false
         backgroundColor = .white
         thumb.contentMode = .scaleToFill
+        detail.contentMode = .scaleToFill
         addSubview(thumb)
-        addSubview(tiles)
+        addSubview(detail)
     }
     required init?(coder: NSCoder) { fatalError() }
 }
@@ -77,6 +45,11 @@ final class AENativePages: NSObject, WKScriptMessageHandler {
     private var key = ""
     private var reported = ""
     private let thumbQueue = DispatchQueue(label: "alleditor.pages.thumbs", qos: .userInitiated)
+    private let detailQueue = DispatchQueue(label: "alleditor.pages.detail", qos: .userInitiated)
+    private var scrollWatch: NSKeyValueObservation?
+    private var detailWork: DispatchWorkItem?
+    private var detailGen = 0
+    private var notes = 0
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let m = message.body as? [String: Any], let wv = webView else { return }
@@ -114,6 +87,7 @@ final class AENativePages: NSObject, WKScriptMessageHandler {
             c.layer.zPosition = -1000
             found.insertSubview(c, at: 0)
             container = c
+            scrollWatch = found.observe(\.contentOffset, options: []) { [weak self] _, _ in self?.detailLater() }
         }
         guard let c = container else { return }
         CATransaction.begin()
@@ -133,6 +107,7 @@ final class AENativePages: NSObject, WKScriptMessageHandler {
         }
         for (i, cell) in cells where !keep.contains(i) { cell.removeFromSuperview(); cells[i] = nil }
         report("embed", "")
+        detailLater()
     }
 
     private func makeCell(_ i: Int, _ page: PDFPage) -> AEPageCell {
@@ -151,7 +126,7 @@ final class AENativePages: NSObject, WKScriptMessageHandler {
         return cell
     }
 
-    /// moving (a pinch): the cell is only scaled, its tiles kept; settled: laid out at its size, tiles drawn anew
+    /// moving (a pinch): the cell is only scaled; settled: laid out at its size, its sharp part drawn anew (drawDetail)
     private func place(_ cell: AEPageCell, _ frame: CGRect, _ page: PDFPage, _ moving: Bool) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -165,11 +140,9 @@ final class AENativePages: NSObject, WKScriptMessageHandler {
             if cell.laidSize != frame.size {
                 cell.laidSize = frame.size
                 cell.thumb.frame = cell.bounds
-                cell.tiles.frame = cell.bounds
-                cell.tiles.set(page: page, size: frame.size)
-                cell.tiles.layer.contents = nil
-                cell.tiles.setNeedsDisplay()
-                // a zoomed page: a sharper picture under the tiles while they are drawn again (half the screen's
+                cell.detail.image = nil
+                cell.detailKey = ""
+                // a zoomed page: a sharper picture under the sharp part while it is drawn again (half the screen's
                 // resolution, at most 1400 px), so the page never goes back to the small first one
                 let want = min(1400, frame.width * UIScreen.main.scale * 0.5)
                 if want > 380 && (cell.thumb.image?.size.width ?? 0) < want * 0.9 {
@@ -207,7 +180,74 @@ final class AENativePages: NSObject, WKScriptMessageHandler {
         return best?.0
     }
 
+    /// the visible part of each page, drawn sharp a moment after the pages stop moving
+    private func detailLater() {
+        detailWork?.cancel()
+        let w = DispatchWorkItem { [weak self] in self?.drawDetail() }
+        detailWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: w)
+    }
+
+    private func drawDetail() {
+        guard let host, let c = container, c.transform.isIdentity, let d = doc else { return }
+        let scale = UIScreen.main.scale
+        let view = host.bounds // the visible part, in the scroll view's content (= the container's) coordinates
+        let around = view.insetBy(dx: -view.width * 0.15, dy: -view.height * 0.25)
+        detailGen += 1
+        let gen = detailGen
+        for cell in cells.values {
+            let f = cell.frame
+            guard f.intersects(around), cell.laidSize.width > 0, let page = d.page(at: cell.index) else { continue }
+            // the small picture is sharp enough for a page shown small
+            if f.width * scale <= (cell.thumb.image?.size.width ?? 0) * 1.1 { cell.detail.image = nil; cell.detailKey = ""; continue }
+            let part = f.intersection(around).offsetBy(dx: -f.minX, dy: -f.minY).integral.intersection(CGRect(origin: .zero, size: f.size))
+            guard part.width > 1, part.height > 1 else { continue }
+            var k = scale
+            if part.width * part.height * k * k > 20_000_000 { k = (20_000_000 / (part.width * part.height)).squareRoot() }
+            let key = "\(Int(part.minX)),\(Int(part.minY)),\(Int(part.width)),\(Int(part.height)),\(Int(f.width))"
+            if cell.detailKey == key { continue }
+            let full = CGSize(width: f.width * k, height: f.height * k)
+            let px = CGSize(width: (part.width * k).rounded(), height: (part.height * k).rounded())
+            let laid = cell.laidSize
+            detailQueue.async { [weak self, weak cell] in
+                guard let self, self.detailGen == gen else { return }
+                let t0 = CACurrentMediaTime()
+                let format = UIGraphicsImageRendererFormat()
+                format.scale = 1
+                format.opaque = true
+                let img = UIGraphicsImageRenderer(size: px, format: format).image { ctx in
+                    UIColor.white.setFill()
+                    ctx.fill(CGRect(origin: .zero, size: px))
+                    let cg = ctx.cgContext
+                    cg.translateBy(x: -part.minX * k, y: -part.minY * k)
+                    aeDrawPage(page, in: cg, size: full)
+                }
+                let ms = Int((CACurrentMediaTime() - t0) * 1000)
+                DispatchQueue.main.async {
+                    guard let cell, cell.laidSize == laid, self.detailGen == gen || cell.detailKey.isEmpty else { return }
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    cell.detail.frame = part
+                    cell.detail.image = img
+                    CATransaction.commit()
+                    cell.detailKey = key
+                    if self.notes < 8 { self.notes += 1; self.note("기기 페이지 선명하게: \(Int(px.width))×\(Int(px.height)) px, \(ms) ms") }
+                }
+            }
+        }
+    }
+
+    /// a line in 진단 정보 (shim/runtime/native-pages.ts writes it)
+    private func note(_ text: String) {
+        guard let data = try? JSONSerialization.data(withJSONObject: ["type": "ae-pages-note", "text": text]),
+              let json = String(data: data, encoding: .utf8) else { return }
+        let js = "(function f(w){try{w.postMessage(\(json),'*')}catch(e){}for(var i=0;i<w.frames.length;i++)f(w.frames[i])})(window)"
+        webView?.evaluateJavaScript(js, completionHandler: nil)
+    }
+
     private func teardown(report r: Bool) {
+        scrollWatch = nil
+        detailWork?.cancel()
         for c in cells.values { c.removeFromSuperview() }
         cells = [:]
         container?.removeFromSuperview(); container = nil; host = nil

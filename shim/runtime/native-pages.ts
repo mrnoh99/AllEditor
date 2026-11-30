@@ -159,7 +159,9 @@ export function installNativePages() {
   g.__aeNativeDraws = nativeDraws
   const st = document.createElement('style'); st.textContent = CSS; (document.head ?? document.documentElement).append(st)
   addEventListener('message', (e) => {
-    const d = e.data as { type?: string; mode?: string; reason?: string } | null
+    const d = e.data as { type?: string; mode?: string; reason?: string; text?: string } | null
+    // the app's own timing lines (AllEditorPagesView.swift), for 진단 정보
+    if (d?.type === 'ae-pages-note') { if (window === window.top || document.querySelector('.pdf-scroll')) note(String(d.text ?? '')); return }
     if (d?.type !== 'ae-pages') return
     const was = mode
     mode = d.mode === 'embed' ? 'embed' : d.mode === 'none' ? 'none' : 'off'
