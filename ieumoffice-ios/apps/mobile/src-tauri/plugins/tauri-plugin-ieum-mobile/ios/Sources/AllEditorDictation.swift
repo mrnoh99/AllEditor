@@ -65,7 +65,11 @@ final class AEDictation: NSObject {
                 else { self.post(["type": "ae-dictation", "text": r.bestTranscription.formattedString, "final": r.isFinal]) }
             }
             if error != nil || result?.isFinal == true {
-                if let e = error, result == nil { self.post(["type": "ae-dictation", "error": e.localizedDescription, "final": true]) }
+                if let e = error, result == nil {
+                    // the writing screen listening: it ends its listening box (the web page would never hear of it)
+                    if let l = self.nativeListener { DispatchQueue.main.async { l("", true) } }
+                    else { self.post(["type": "ae-dictation", "error": e.localizedDescription, "final": true]) }
+                }
                 self.cleanup()
             }
         }
@@ -75,7 +79,9 @@ final class AEDictation: NSObject {
     func stop() {
         if engine.isRunning { engine.stop(); engine.inputNode.removeTap(onBus: 0) }
         request?.endAudio()
-        if task == nil { post(["type": "ae-dictation", "text": "", "final": true]) }
+        if task == nil {
+            if let l = nativeListener { DispatchQueue.main.async { l("", true) } } else { post(["type": "ae-dictation", "text": "", "final": true]) }
+        }
     }
 
     private func cleanup() {

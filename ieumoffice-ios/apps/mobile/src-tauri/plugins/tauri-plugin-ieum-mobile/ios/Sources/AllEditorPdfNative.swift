@@ -72,6 +72,8 @@ final class AENativePdfHandler: NSObject, WKScriptMessageHandler {
             vc.view.isHidden = !((m["visible"] as? Bool) ?? true)
         case "close":
             vc.closeHosted()
+        case "dictate":
+            vc.toggleListening()
         default: break
         }
     }
@@ -93,7 +95,15 @@ extension AllEditorOfficePlugin {
             guard #available(iOS 16.0, *) else { invoke.reject("needs iPadOS 16"); return }
             guard let root = AEPdfNative.webView?.window?.rootViewController else { invoke.reject("no window"); return }
             let t0 = CACurrentMediaTime()
-            guard let doc = PDFDocument(url: URL(fileURLWithPath: a.path)) else { invoke.reject("cannot open the PDF"); return }
+            // read into memory, not from the file: PDFKit reads a URL-opened file lazily while drawing, and the saves
+            // (the quick append, the full replace, an iCloud update) change that file under it — CoreGraphics then
+            // crashed in pdf_object_scanner_read on the main thread (device, Xcode). A very large file stays on the URL.
+            let url = URL(fileURLWithPath: a.path)
+            let size = (try? FileManager.default.attributesOfItem(atPath: a.path)[.size] as? Int) ?? 0
+            let opened: PDFDocument?
+            if size > 0 && size <= 400 * 1024 * 1024, let data = try? Data(contentsOf: url) { opened = PDFDocument(data: data) }
+            else { opened = PDFDocument(url: url) }
+            guard let doc = opened else { invoke.reject("cannot open the PDF"); return }
             if doc.isLocked { invoke.reject("locked"); return } // a password: the web editor asks for it
             let vc = AEPdfNoteController(doc: doc, path: a.path, title: a.title ?? "", coordinated: a.coordinated ?? false)
             vc.hostId = a.id ?? ""
@@ -177,6 +187,7 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = UIColor(white: 0.16, alpha: 1)
+        view.clipsToBounds = true
         buildTop()
         thumbs.translatesAutoresizingMaskIntoConstraints = false
         pdfView.translatesAutoresizingMaskIntoConstraints = false
@@ -206,6 +217,8 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
         thumbs.layoutMode = .vertical
         thumbs.thumbnailSize = CGSize(width: 90, height: 120)
         thumbs.backgroundColor = UIColor(white: 0.12, alpha: 1)
+        thumbs.clipsToBounds = true // folded to no width it drew its pages beside itself (over the AI panel)
+        thumbs.isHidden = true
         NotificationCenter.default.addObserver(self, selector: #selector(pageChanged), name: .PDFViewPageChanged, object: pdfView)
         NotificationCenter.default.addObserver(self, selector: #selector(selectionChanged), name: .PDFViewSelectionChanged, object: pdfView)
         NotificationCenter.default.addObserver(self, selector: #selector(scaleChanged), name: .PDFViewScaleChanged, object: pdfView)
@@ -263,7 +276,6 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
             icon("square.grid.2x2", "페이지 목록", #selector(thumbsTapped)),
             icon("magnifyingglass", "검색", #selector(searchTapped)),
             icon("square.and.arrow.up", "공유", #selector(shareTapped)),
-            micButton(),
             icon("sparkles", "AI", #selector(aiTapped)),
         ])
         let write = icon("pencil.slash", "쓰기 끄기", #selector(writeTapped))
@@ -280,10 +292,13 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
         var tc = UIButton.Configuration.plain()
         tc.title = titleText
         tc.baseForegroundColor = .white
-        tc.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { a in var a = a; a.font = .systemFont(ofSize: 17, weight: .semibold); return a }
+        tc.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { a in var a = a; a.font = .systemFont(ofSize: 15, weight: .semibold); return a }
+        tc.subtitleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { a in var a = a; a.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular); a.foregroundColor = UIColor(white: 0.8, alpha: 1); return a }
+        tc.titleLineBreakMode = .byTruncatingMiddle
+        tc.titleAlignment = .center
         titleButton.configuration = tc
         titleButton.translatesAutoresizingMaskIntoConstraints = false
-        titleButton.titleLabel?.lineBreakMode = .byTruncatingMiddle
+        titleButton.titleLabel?.numberOfLines = 1
         titleButton.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] done in done(self?.moreMenu() ?? []) }])
         titleButton.showsMenuAsPrimaryAction = true
         nav.addSubview(titleButton)
@@ -402,7 +417,9 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
     private func currentPKTool() -> PKTool {
         switch tool {
         case .pen: return PKInkingTool(.pen, color: penColor, width: penWidth * 1.6)
-        case .marker: return PKInkingTool(.marker, color: markerColor, width: markerWidth)
+        // the highlighter: a see-through pen (PencilKit's marker blends with what is under it, and on its own layer
+        // over the page that came out a dark olive)
+        case .marker: return PKInkingTool(.pen, color: markerColor.withAlphaComponent(0.4), width: markerWidth)
         case .eraser: return PKEraserTool(.vector)
         case .lasso: return PKLassoTool()
         case .select, .text: return PKInkingTool(.pen, color: penColor, width: penWidth * 1.6)
@@ -439,8 +456,10 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
 
     @objc private func thumbsTapped() {
         guard let w = thumbsWidth else { return }
-        w.constant = w.constant > 0 ? 0 : 120
-        UIView.animate(withDuration: 0.2) { self.view.layoutIfNeeded() }
+        let open = w.constant == 0
+        w.constant = open ? 120 : 0
+        if open { thumbs.isHidden = false }
+        UIView.animate(withDuration: 0.2, animations: { self.view.layoutIfNeeded() }) { _ in if !open { self.thumbs.isHidden = true } }
     }
 
     @objc private func undoTapped() { activeCanvas()?.undoManager?.undo() }
@@ -728,43 +747,79 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
 
     // MARK: 받아쓰기 (the app's own speech recognition, AllEditorDictation.swift): the words become a text box
 
-    private var micBtn: UIButton?
-    private func micButton() -> UIButton {
-        let b = icon("mic", "받아쓰기", #selector(micTapped))
-        micBtn = b
-        return b
+    /// what is heard, shown over the pages while listening (the app's own 받아쓰기 box is under this screen)
+    private let listenBox = UIView()
+    private let listenLabel = UILabel()
+
+    private func showListenBox(_ text: String) {
+        if listenBox.superview == nil {
+            listenBox.backgroundColor = UIColor(white: 0.1, alpha: 0.92)
+            listenBox.layer.cornerRadius = 14
+            listenBox.translatesAutoresizingMaskIntoConstraints = false
+            listenLabel.textColor = .white
+            listenLabel.font = .systemFont(ofSize: 17)
+            listenLabel.numberOfLines = 3
+            listenLabel.translatesAutoresizingMaskIntoConstraints = false
+            var c = UIButton.Configuration.filled()
+            c.title = "완료 · 넣기"
+            let done = UIButton(configuration: c, primaryAction: UIAction { [weak self] _ in self?.stopListening() })
+            var cc = UIButton.Configuration.plain()
+            cc.title = "취소"; cc.baseForegroundColor = .white
+            let cancel = UIButton(configuration: cc, primaryAction: UIAction { [weak self] _ in self?.cancelListening() })
+            let row = UIStackView(arrangedSubviews: [listenLabel, cancel, done])
+            row.axis = .horizontal; row.spacing = 12; row.alignment = .center
+            row.translatesAutoresizingMaskIntoConstraints = false
+            listenBox.addSubview(row)
+            view.addSubview(listenBox)
+            NSLayoutConstraint.activate([
+                row.leadingAnchor.constraint(equalTo: listenBox.leadingAnchor, constant: 16),
+                row.trailingAnchor.constraint(equalTo: listenBox.trailingAnchor, constant: -12),
+                row.topAnchor.constraint(equalTo: listenBox.topAnchor, constant: 12),
+                row.bottomAnchor.constraint(equalTo: listenBox.bottomAnchor, constant: -12),
+                listenBox.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+                listenBox.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -28),
+                listenBox.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, constant: -32),
+                listenBox.widthAnchor.constraint(greaterThanOrEqualToConstant: 360),
+            ])
+        }
+        listenLabel.text = "🎤 " + text
+        listenBox.isHidden = false
+        view.bringSubviewToFront(listenBox)
     }
 
-    @objc private func micTapped() {
+    private var listenCancelled = false
+
+    /// the app's 받아쓰기 button (shim/home/home.ts → native-host.ts → 'dictate'): start, or finish and put the text in
+    func toggleListening() {
         if listening { stopListening(); return }
         listening = true
-        micBtn?.configuration?.image = UIImage(systemName: "mic.fill")
-        micBtn?.configuration?.baseForegroundColor = .systemRed
-        status.text = "듣는 중…"
+        listenCancelled = false
+        showListenBox("듣는 중… 말씀하세요")
         AEDictation.shared.nativeListener = { [weak self] text, final in
             guard let self else { return }
-            self.status.text = text.isEmpty ? "듣는 중…" : String(text.suffix(30))
+            if !text.isEmpty { self.showListenBox(text) }
             if final {
+                let cancelled = self.listenCancelled
                 self.endListening()
-                if !text.isEmpty { self.putText(text) }
+                if !text.isEmpty && !cancelled { self.putText(text) }
             }
         }
         AEDictation.shared.start(lang: Locale.preferredLanguages.first?.hasPrefix("en") == true ? "en-US" : "ko-KR") { [weak self] err in
             guard let err else { return }
             DispatchQueue.main.async {
                 self?.endListening()
-                self?.status.text = err == "speech-denied" || err == "mic-denied" ? "마이크·음성 인식 허용이 필요합니다" : "받아쓰기 안 됨"
+                self?.status.text = err == "speech-denied" || err == "mic-denied" ? "마이크·음성 인식 허용이 필요합니다" : "받아쓰기 안 됨: \(err)"
             }
         }
     }
 
     private func stopListening() { AEDictation.shared.stop() } // the last words come as final, then endListening
+    private func cancelListening() { listenCancelled = true; AEDictation.shared.stop(); endListening() }
 
     private func endListening() {
         listening = false
         AEDictation.shared.nativeListener = nil
-        micBtn?.configuration?.image = UIImage(systemName: "mic")
-        micBtn?.configuration?.baseForegroundColor = .systemBlue
+        listenBox.isHidden = true
     }
 
     /// text as a text box: where 글상자 last tapped, else in the middle of the page on screen
@@ -911,7 +966,7 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
                     PKStrokePoint(location: CGPoint(x: q.x - b.minX, y: b.maxY - q.y), timeOffset: TimeInterval(n) * 0.01,
                                   size: CGSize(width: width, height: width), opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2)
                 }
-                let ink = PKInk(marker ? .marker : .pen, color: color.withAlphaComponent(1))
+                let ink = PKInk(.pen, color: color.withAlphaComponent(marker ? 0.4 : 1))
                 strokes.append(PKStroke(ink: ink, path: PKStrokePath(controlPoints: points, creationDate: Date())))
             }
             page.removeAnnotation(a)
@@ -935,7 +990,7 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
             path.move(to: CGPoint(x: pts[0].x, y: b.height - pts[0].y))
             for q in pts.dropFirst() { path.addLine(to: CGPoint(x: q.x, y: b.height - q.y)) }
             a.add(path)
-            let marker = s.ink.inkType == .marker
+            let marker = s.ink.inkType == .marker || s.ink.color.cgColor.alpha < 0.99
             a.color = marker ? s.ink.color.withAlphaComponent(0.35) : s.ink.color
             let border = PDFBorder()
             border.lineWidth = width
@@ -975,7 +1030,7 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
                 let width = max(0.5, sizes.isEmpty ? 2 : sizes.reduce(0, +) / CGFloat(sizes.count))
                 var r: CGFloat = 0, g: CGFloat = 0, bl: CGFloat = 0, a: CGFloat = 0
                 s.ink.color.getRed(&r, green: &g, blue: &bl, alpha: &a)
-                strokes.append(["pts": flat, "color": [Double(r), Double(g), Double(bl)], "width": Double(width), "marker": s.ink.inkType == .marker])
+                strokes.append(["pts": flat, "color": [Double(r), Double(g), Double(bl)], "width": Double(width), "marker": s.ink.inkType == .marker || a < 0.99])
             }
             pages.append(["index": doc.index(for: page), "strokes": strokes])
         }
