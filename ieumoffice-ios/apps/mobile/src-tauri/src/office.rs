@@ -230,7 +230,12 @@ fn write_bytes<R: Runtime>(app: &AppHandle<R>, path: &Path, coordinated: bool, b
 /// copy then takes the file's place, so a write cut short never leaves half an update in the document.
 fn append_bytes<R: Runtime>(app: &AppHandle<R>, path: &Path, coordinated: bool, at: u64, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
-    let len = fs::metadata(path).map_err(|e| format!("Cannot write file: {e}"))?.len();
+    // iCloud may have let the file go from the device (only its placeholder left) since it was opened: bring it back
+    // first, as a read does; a missing file is said plainly
+    if coordinated && !path.exists() && icloud_placeholder(path).is_some() {
+        coordinate(app, "download", None, path).map_err(|e| format!("Cannot download from iCloud: {e}"))?;
+    }
+    let len = fs::metadata(path).map_err(|e| format!("Cannot write file (the document is no longer at {}): {e}", path.display()))?.len();
     if len != at {
         return Err(format!("append: the file changed ({len} bytes, expected {at})"));
     }
