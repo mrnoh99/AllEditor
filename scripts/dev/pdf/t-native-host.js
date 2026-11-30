@@ -16,7 +16,8 @@ const { chromium } = require('playwright'); const { spawn } = require('child_pro
     await p.waitForTimeout(2500)
     const last = async () => (await p.evaluate(() => window.__hostLog ?? [])).filter(m => m.action === 'place').pop()
     console.log('hosted:', await f.evaluate(() => document.documentElement.classList.contains('ae-native-host')), '| tab bar still there:', await p.evaluate(() => !!document.querySelector('.tab, .tabs, #tabs, [class*=tab]')))
-    console.log('ribbon/pages hidden:', await f.evaluate(() => [...document.querySelectorAll('.app > :not(.app-main), .app-content')].every(e => getComputedStyle(e).display === 'none')))
+    // HANDOFF-PDF §9: the ribbon stays, only the editor's pages are hidden
+    console.log('pages hidden:', await f.evaluate(() => [...document.querySelectorAll('.app-content')].every(e => getComputedStyle(e).display === 'none')), '| ribbon visible:', await f.evaluate(() => getComputedStyle(document.querySelector('.ribbon')).display !== 'none'))
     let m = await last(); console.log('place', JSON.stringify(m), '| AI dock right edge:', await f.evaluate(() => Math.round(document.querySelector('.ai-dock')?.getBoundingClientRect().right ?? -1)))
     await f.evaluate(() => window.postMessage({ type: 'ae-native-pdf', action: 'ai', id: window.__aeDocPath() }, '*')); await p.waitForTimeout(800)
     m = await last(); console.log('after AI toggle', JSON.stringify(m))

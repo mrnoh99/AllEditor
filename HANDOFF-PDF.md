@@ -382,6 +382,57 @@ a MutationObserver on `[role=dialog], .modal, .popover` in the frame).
 - A web edit and native ink at the same time is not allowed: while a web command's dialog is open the native view is
   hidden (9.3), so the user cannot write in between.
 
+### 9.0 STATUS (2026-11-30, session after the 11-30 hand-off)
+- **Stage 1 written and mock-verified; Swift unverified until CI/device.**
+  - `native-host.ts`: the ribbon stays (CSS keeps `.ribbon`, hides only `.app-content`); `.app-main` is `flex:1` so the screen's
+    rect starts under the ribbon (test: rect.top = `.app-main` top); the pen's widths/colors strip is always shown, the ▾ carets
+    hidden; `{action:'ribbon', on:true}` sent once the screen opened; `mapRibbon()` maps a click to a command, a capture listener
+    on **window** (pdf-pencil.ts's own window-capture 텍스트 넣기 handler stands down while `__aeNativeHosted`) posts
+    `{action:'cmd', id, cmd, …}` and stops the click; `{type:'ae-native-pdf', action:'state', …}` from Swift is painted on the
+    ribbon (`paintRibbon`; pdf-pencil.ts `placeRibbon` calls `__aeNativePaint` last so the screen's state wins).
+  - Mapped: 펜 / 지우개 / 올가미 / 쓰기 끄기 (`.ae-rb-*`), pen widths + colors (`.ae-q-width` `.ae-q-color`), 형광펜
+    (`.rb-highlight-main`) and 밑줄 · 물결 · 취소선 (`data-ae-mark`), 텍스트 넣기 (`data-ae-cmd="text"`, build-web.mjs pair),
+    quick-access 저장 · 실행 취소 · 다시 실행 (`.ribbon-tabs > .qa-btn` #0–2; they are `disabled` while the hidden web document
+    is unchanged, so the rAF loop enables them).
+  - Swift (`AllEditorPdfNative.swift`): `AENativePdfHandler` cases `ribbon` → `setRibbonHosted` (second bar and ✨ hidden,
+    `toolsHeight` 0) and `cmd` → `ribbon(cmd, m)` (tool / text / stop / color / width / mark / save / undo / redo);
+    `reportState()` posts tool, writing, color, width (1·2·4), page, canUndo/canRedo, dirty after tool changes, page changes,
+    strokes, undo/redo and saves. Marks (PDFKit has no squiggly subtype: 물결 밑줄 is a red underline): with text selected they mark it, else the highlighter becomes the pen and the others
+    switch to 글자 선택.
+  - Test: `scripts/dev/pdf/t-native-ribbon.js` (24 checks, all pass); `t-native-host.js` updated (ribbon visible);
+    `check-all.js` 36/37 here — the one miss ("라이선스 전문 보기", 404) is the rhwp license text that only exists after
+    `npm run studio -w @genoffice/hwp` built the studio in `.upstream-ieum` (environment, not this change).
+- **Stage 2 (written, mock-verified; Swift unverified):** the page and view tabs. build-web.mjs pair exposes the editor's `t` as
+  `__aeT`; `mapRibbon` tells a `.ribbon-body button` by label (`data-tip` / text equals `__aeT(key)`): rotateLeft/Right → `rotate`
+  {deg}, rotateAllPages → `rotateAll`, deletePage, insertBlankPage → `addPage`, insertPdf → `importPdf`, zoomIn/Out → `zoom` {by},
+  fitWidth/fitPage → `fit` {mode}, search → `find`. The editor disables these while its own (hidden) pages show nothing, so the
+  rAF loop re-enables every mapped `.ribbon-body button[disabled]`. Swift `ribbon()` runs them with the ⋯ menu's own functions
+  (`rotate`, `deletePage` with its confirm, `addPageTapped`, `importPdf`, `searchTapped`, `pdfView.zoomIn/Out`, fit page by
+  `scaleFactor`, fit width = `autoScales`). Hosted top row: ‹ home, 🔍, ✨ AI and the writing-off button are hidden
+  (`ribbonRedundant`); ▦ pages, ⇪ share, ↶ ↷, 🔖, ➕ and ⋯ stay (the ribbon has no equivalent).
+  Test: `t-native-ribbon.js` (page/view checks added, all pass).
+- **Stage 3 (written, mock-verified for the JS side; Swift unverified):** commands only the web engine does (AI, convert, edit
+  text, forms, watermark, split/merge, … = any unmapped `.ribbon-body button`).
+  - JS (`native-host.ts`): the click is stopped, `{action:'flush'}` goes to Swift, Swift saves (`flushForWeb` → `save`) and answers
+    `{type:'ae-native-pdf', action:'flushed', ok}`; if the screen saved since the editor read the file (`webStale`, set by
+    'saved') or had unsaved work, the editor re-reads it (`__aeReloadDoc` = the editor's `reloadFromDisk`, build-web.mjs pair),
+    then the click is replayed (`bypass` flag). Failed flush → the command is not run. ~2.5 s after the click (and when a web
+    dialog closes: MutationObserver on `.pdf-modal-mask` / `[role=dialog]`) the editor saves what the command changed
+    (`__aeSaveDoc` = `save(true)`, a no-op when nothing changed). While a web dialog shows, the screen is hidden (`visible:false`).
+  - Swift: a 1.5 s timer (`startWatching`, started with the ribbon, stopped in `removeHosted`) compares the file's size and
+    modification date with its own last write (`stamp`, updated after quick/full saves); an outside change while the screen is
+    clean → `reloadDocument()` (reads the file into memory, keeps page and zoom, drops canvases/drawings/taken, diagnostic line
+    `필기 화면 다시 읽기: N쪽, … ms`). `doc` is now `var`. An outside change while the screen has unsaved work is ignored until
+    it saves (its next save overwrites the web command's change — rare, the flush runs first).
+  - Test: `t-native-ribbon.js` (flush before the click, no click before the answer, editor re-read, click replayed, editor
+    save afterwards, failed flush → not run).
+- **Device checklist for §9 (nothing tried on the iPad yet):** each mapped button changes the screen; the ribbon's active tool follows
+  Pencil double tap and the screen's own changes; AI 요약 after writing sees the new strokes; 워터마크 / 회전 (web) → the screen shows
+  it after the reload; a 3341-page file's reload time; web dialogs appear above (the screen is hidden while they show); ✨ is
+  hidden (the ribbon's AI buttons open the left AI panel).
+- **Not done:** the ribbon ▾ menus (pen color list, eraser size) are web-only and hidden while hosted; 책갈피 / 스크롤 방향 / 두 페이지
+  stay in the ⋯ menu; web-side dirty edits are saved by autosave only (the ribbon's 저장 is the screen's).
+
 ### 9.5 Stages and checks
 1. Ribbon visible + bars slimmed + stage-1 commands + state echo. Test: extend `scripts/dev/pdf/t-native-host.js`
    (stub handler logs `cmd` messages; click 펜/형광펜/지우개/저장 → expected `cmd`; rect top = ribbon bottom; fold the
