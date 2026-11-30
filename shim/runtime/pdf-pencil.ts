@@ -80,6 +80,7 @@ html:not([data-device='phone']) #ae-pen,html:not([data-device='phone']) #ae-hl,h
 .ae-palette button.on{background:rgba(10,132,255,.14);border-color:rgba(10,132,255,.4)}
 .ae-palette .dot{width:22px;height:22px;border-radius:11px;border:1px solid rgba(0,0,0,.15)}
 .ae-palette .sep{width:1px;height:28px;background:rgba(128,128,128,.3)}
+.ae-pen-layer{position:fixed;left:0;top:0;width:100vw;height:100vh;z-index:1300;pointer-events:none}
 .ae-pop-sep{height:1px;margin:4px 6px;background:rgba(128,128,128,.3)}
 html.ae-erasing .pdf-scroll{cursor:cell}
 html.ae-erasing .pdf-scroll .textLayer{pointer-events:none}
@@ -297,7 +298,8 @@ const held: Array<() => void> = []
 let heldTimer = 0
 function flushInk(): number {
   clearTimeout(heldTimer); heldTimer = 0
-  if (!held.length) return 0
+  const layered = penLayerCommit()
+  if (!held.length) return layered
   const t0 = performance.now(), n = held.length
   for (const f of held.splice(0)) { try { f() } catch {} }
   requestAnimationFrame(() => setTimeout(() => note(`펜 획 ${n}개를 한 번에 넣음: ${Math.round(performance.now() - t0)} ms`), 0))
@@ -312,8 +314,9 @@ function flushInk(): number {
   return true
 }
 // another stroke postpones it; anything else (a finger, a key, another tool, a save, leaving) puts the strokes in first
+const waitingInk = () => held.length + penWaiting.length
 window.addEventListener('pointerdown', (e) => {
-  if (!held.length) return
+  if (!waitingInk()) return
   if (e.pointerType === 'pen' && (e.target as Element | null)?.closest?.('.pdf-draw-active')) { clearTimeout(heldTimer); heldTimer = 0; return }
   flushInk()
 }, true)
@@ -332,7 +335,7 @@ for (const type of ['click', 'dblclick'] as const) {
   }, true)
 }
 window.addEventListener('keydown', (e) => {
-  if (!held.length) return
+  if (!waitingInk()) return
   // ⌘S with strokes held: they go in, and the save runs once the editor shows them
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
     e.preventDefault(); e.stopImmediatePropagation()
@@ -344,6 +347,70 @@ window.addEventListener('keydown', (e) => {
 }, true)
 document.addEventListener('visibilitychange', () => flushInk())
 window.addEventListener('pagehide', () => flushInk())
+
+// ---- the big-PDF pen layer: on a PDF over 30 MB the Pencil's pen does not go through the editor while it writes. Each
+// stroke is drawn on a canvas of its own over the pages and kept in the page's PDF coordinates; the strokes go into the
+// document together (App.tsx __aeCommitInk, one undo step) once the Pencil has rested a few seconds, or at once on a
+// finger, a key, another tool, a save, the tab closing or the app leaving. Two fingers tapped take back the last
+// stroke still waiting. (진단 정보: the editor took 0.4 s for each stroke on a 200 MB scan, however it was added.)
+type PenStroke = { origIdx: number; path: number[]; color: [number, number, number]; width: number }
+const penWaiting: PenStroke[] = [], penRedo: PenStroke[] = []
+let penCanvas: HTMLCanvasElement | null = null
+let penRedrawSoon = 0
+function penCtx(): CanvasRenderingContext2D | null {
+  if (!penCanvas) {
+    penCanvas = document.createElement('canvas'); penCanvas.className = 'ae-pen-layer'
+    document.body.append(penCanvas)
+  }
+  const dpr = window.devicePixelRatio || 1, w = Math.round(innerWidth * dpr), h = Math.round(innerHeight * dpr)
+  if (penCanvas.width !== w || penCanvas.height !== h) { penCanvas.width = w; penCanvas.height = h }
+  const ctx = penCanvas.getContext('2d')
+  if (!ctx) return null
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round'
+  return ctx
+}
+const css = (c: number[]) => `rgb(${Math.round(c[0]! * 255)},${Math.round(c[1]! * 255)},${Math.round(c[2]! * 255)})`
+/** the waiting strokes, where their pages are now (after a scroll or zoom), inside the document's area only */
+function penRedraw() {
+  penRedrawSoon = 0
+  const ctx = penCtx(); if (!ctx || !penCanvas) return
+  ctx.clearRect(0, 0, innerWidth, innerHeight)
+  const area = document.querySelector('.pdf-scroll')?.getBoundingClientRect()
+  if (!area) return
+  ctx.save(); ctx.beginPath(); ctx.rect(area.left, area.top, area.width, area.height); ctx.clip()
+  const zoom = Number((window as any).__aePdfZoom?.()) || 1
+  for (const st of penWaiting) {
+    const pts = (window as any).__aePenToScreen?.(st.origIdx, st.path) as number[] | null
+    if (!pts || pts.length < 4) continue
+    ctx.strokeStyle = css(st.color); ctx.lineWidth = Math.max(0.5, st.width * zoom)
+    ctx.beginPath(); ctx.moveTo(pts[0]!, pts[1]!)
+    for (let i = 2; i + 1 < pts.length; i += 2) ctx.lineTo(pts[i]!, pts[i + 1]!)
+    ctx.stroke()
+  }
+  ctx.restore()
+}
+const penRedrawLater = () => { if (!penRedrawSoon && penWaiting.length) penRedrawSoon = requestAnimationFrame(penRedraw) }
+function penLayerCommit(): number {
+  if (!penWaiting.length) return 0
+  const list = penWaiting.splice(0)
+  penRedo.length = 0
+  const t0 = performance.now()
+  let n = 0
+  try { n = Number((window as any).__aeCommitInk?.(list)) || 0 } catch { n = 0 }
+  if (!n) { penWaiting.push(...list); return 0 } // the editor did not take them: they stay on the layer
+  // the editor draws them from its next frame: the layer lets go of them after that
+  requestAnimationFrame(() => requestAnimationFrame(() => penRedraw()))
+  requestAnimationFrame(() => setTimeout(() => note(`펜 획 ${n}개를 문서에 넣음 (펜 전용 층): ${Math.round(performance.now() - t0)} ms`), 0))
+  return n
+}
+;(window as any).__aePenUndo = (redo: boolean): boolean => {
+  if (redo) { const st = penRedo.pop(); if (!st) return false; penWaiting.push(st) }
+  else { const st = penWaiting.pop(); if (!st) return false; penRedo.push(st) }
+  penRedraw()
+  return true
+}
+const PEN_IDLE_MS = 4000
 
 // ---- the stroke kept: a light smoothing of the Pencil's points (DrawLayer.tsx aeFinish) ----
 ;(window as any).__aeSmooth = (path: number[]): number[] => {
@@ -816,6 +883,55 @@ export function installPdfPencil() {
   }
   for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'] as const) window.addEventListener(type, gate, true)
 
+  // ---- the big-PDF pen layer: the Pencil's pen strokes (not the highlighter's or the markup pens') ----
+  {
+    const g = window as any
+    let cur: { id: number; origIdx: number; pts: number[]; color: [number, number, number] } | null = null
+    const usesLayer = (e: PointerEvent) => e.pointerType === 'pen' && bigDoc() && inkArmed() && !hlOn && !eraserOn && !lassoOn
+    const onPen = (e: PointerEvent) => {
+      if (e.type === 'pointerdown') {
+        if (!usesLayer(e)) return
+        const t = e.target as Element | null
+        if (!t?.closest?.('.pdf-scroll') || t.closest('button, input, textarea, .ae-pick-ask, .ae-lasso-box')) return
+        const origIdx = g.__aePenPage?.(e.clientX, e.clientY)
+        if (origIdx == null) return
+        e.stopPropagation(); e.preventDefault()
+        clearTimeout(heldTimer); heldTimer = 0
+        const c = (() => { try { return g.__aeDrawColor?.() } catch { return null } })()
+        cur = { id: e.pointerId, origIdx, pts: [e.clientX, e.clientY], color: Array.isArray(c) && c.length >= 3 ? [c[0], c[1], c[2]] : [0.86, 0.22, 0.18] }
+        lastPen = Date.now()
+        return
+      }
+      if (!cur || e.pointerId !== cur.id) return
+      e.stopPropagation(); e.preventDefault()
+      if (e.type === 'pointermove') {
+        const ctx = penCtx(); if (!ctx) return
+        const zoom = Number(g.__aePdfZoom?.()) || 1
+        ctx.strokeStyle = css(cur.color); ctx.lineWidth = Math.max(0.5, (Number(g.__aePenWidth) || 2) * (Number(g.__aePenScale?.()) || 1) * zoom)
+        const evs = (e as any).getCoalescedEvents?.() ?? []
+        ctx.beginPath(); ctx.moveTo(cur.pts[cur.pts.length - 2]!, cur.pts[cur.pts.length - 1]!)
+        for (const q of evs.length ? evs : [e]) { cur.pts.push(q.clientX, q.clientY); ctx.lineTo(q.clientX, q.clientY) }
+        ctx.stroke()
+        lastPen = Date.now()
+        return
+      }
+      // lifted: the stroke is kept in its page's coordinates, smoothed, with the width it was drawn with
+      const st = cur; cur = null
+      if (st.pts.length < 6) { penRedraw(); return }
+      const raw = g.__aePenToPdf?.(st.origIdx, st.pts) as number[] | null
+      if (!raw || raw.length < 4) { penRedraw(); return }
+      const path = (g.__aeSmooth?.(raw) as number[] | undefined) ?? raw
+      penWaiting.push({ origIdx: st.origIdx, path, color: st.color, width: (Number(g.__aePenWidth) || 2) * (Number(g.__aePenScale?.()) || 1) })
+      penRedo.length = 0
+      penRedraw()
+      clearTimeout(heldTimer)
+      heldTimer = window.setTimeout(flushInk, PEN_IDLE_MS)
+    }
+    for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'] as const) window.addEventListener(type, onPen, true)
+    addEventListener('scroll', penRedrawLater, true)
+    addEventListener('resize', penRedrawLater)
+  }
+
   // ---- 올가미 ----
   {
     const g = window as any
@@ -903,6 +1019,8 @@ export function installPdfPencil() {
   {
     let start: { n: number; t: number; pts: Map<number, [number, number]>; moved: boolean } | null = null
     const undoRedo = (redo: boolean) => {
+      // a stroke still waiting on the big-PDF pen layer is taken back (or brought back) there
+      if ((window as any).__aePenUndo?.(redo)) { const t = document.createElement('div'); t.className = 'ae-mark-toast'; t.textContent = redo ? (KO() ? '다시 실행' : 'Redo') : (KO() ? '실행 취소' : 'Undo'); document.body.append(t); setTimeout(() => t.remove(), 900); return }
       const b = [...document.querySelectorAll<HTMLButtonElement>('button.qa-btn')].find((x) => {
         const l = x.getAttribute('aria-label') ?? ''
         return redo ? /⇧⌘Z|Shift\+Ctrl\+Z|Ctrl\+Y|다시 실행|Redo/i.test(l) : /(⌘Z|Ctrl\+Z)\)?$/.test(l) && !/⇧|Shift|다시|Redo/i.test(l)
