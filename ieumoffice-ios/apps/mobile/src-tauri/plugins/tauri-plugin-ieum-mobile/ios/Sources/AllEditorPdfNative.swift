@@ -177,6 +177,7 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = UIColor(white: 0.16, alpha: 1)
+        view.clipsToBounds = true
         buildTop()
         thumbs.translatesAutoresizingMaskIntoConstraints = false
         pdfView.translatesAutoresizingMaskIntoConstraints = false
@@ -206,6 +207,8 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
         thumbs.layoutMode = .vertical
         thumbs.thumbnailSize = CGSize(width: 90, height: 120)
         thumbs.backgroundColor = UIColor(white: 0.12, alpha: 1)
+        thumbs.clipsToBounds = true // folded to no width it drew its pages beside itself (over the AI panel)
+        thumbs.isHidden = true
         NotificationCenter.default.addObserver(self, selector: #selector(pageChanged), name: .PDFViewPageChanged, object: pdfView)
         NotificationCenter.default.addObserver(self, selector: #selector(selectionChanged), name: .PDFViewSelectionChanged, object: pdfView)
         NotificationCenter.default.addObserver(self, selector: #selector(scaleChanged), name: .PDFViewScaleChanged, object: pdfView)
@@ -280,10 +283,13 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
         var tc = UIButton.Configuration.plain()
         tc.title = titleText
         tc.baseForegroundColor = .white
-        tc.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { a in var a = a; a.font = .systemFont(ofSize: 17, weight: .semibold); return a }
+        tc.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { a in var a = a; a.font = .systemFont(ofSize: 15, weight: .semibold); return a }
+        tc.subtitleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { a in var a = a; a.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular); a.foregroundColor = UIColor(white: 0.8, alpha: 1); return a }
+        tc.titleLineBreakMode = .byTruncatingMiddle
+        tc.titleAlignment = .center
         titleButton.configuration = tc
         titleButton.translatesAutoresizingMaskIntoConstraints = false
-        titleButton.titleLabel?.lineBreakMode = .byTruncatingMiddle
+        titleButton.titleLabel?.numberOfLines = 1
         titleButton.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] done in done(self?.moreMenu() ?? []) }])
         titleButton.showsMenuAsPrimaryAction = true
         nav.addSubview(titleButton)
@@ -402,7 +408,9 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
     private func currentPKTool() -> PKTool {
         switch tool {
         case .pen: return PKInkingTool(.pen, color: penColor, width: penWidth * 1.6)
-        case .marker: return PKInkingTool(.marker, color: markerColor, width: markerWidth)
+        // the highlighter: a see-through pen (PencilKit's marker blends with what is under it, and on its own layer
+        // over the page that came out a dark olive)
+        case .marker: return PKInkingTool(.pen, color: markerColor.withAlphaComponent(0.4), width: markerWidth)
         case .eraser: return PKEraserTool(.vector)
         case .lasso: return PKLassoTool()
         case .select, .text: return PKInkingTool(.pen, color: penColor, width: penWidth * 1.6)
@@ -439,8 +447,10 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
 
     @objc private func thumbsTapped() {
         guard let w = thumbsWidth else { return }
-        w.constant = w.constant > 0 ? 0 : 120
-        UIView.animate(withDuration: 0.2) { self.view.layoutIfNeeded() }
+        let open = w.constant == 0
+        w.constant = open ? 120 : 0
+        if open { thumbs.isHidden = false }
+        UIView.animate(withDuration: 0.2, animations: { self.view.layoutIfNeeded() }) { _ in if !open { self.thumbs.isHidden = true } }
     }
 
     @objc private func undoTapped() { activeCanvas()?.undoManager?.undo() }
@@ -911,7 +921,7 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
                     PKStrokePoint(location: CGPoint(x: q.x - b.minX, y: b.maxY - q.y), timeOffset: TimeInterval(n) * 0.01,
                                   size: CGSize(width: width, height: width), opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2)
                 }
-                let ink = PKInk(marker ? .marker : .pen, color: color.withAlphaComponent(1))
+                let ink = PKInk(.pen, color: color.withAlphaComponent(marker ? 0.4 : 1))
                 strokes.append(PKStroke(ink: ink, path: PKStrokePath(controlPoints: points, creationDate: Date())))
             }
             page.removeAnnotation(a)
@@ -935,7 +945,7 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
             path.move(to: CGPoint(x: pts[0].x, y: b.height - pts[0].y))
             for q in pts.dropFirst() { path.addLine(to: CGPoint(x: q.x, y: b.height - q.y)) }
             a.add(path)
-            let marker = s.ink.inkType == .marker
+            let marker = s.ink.inkType == .marker || s.ink.color.cgColor.alpha < 0.99
             a.color = marker ? s.ink.color.withAlphaComponent(0.35) : s.ink.color
             let border = PDFBorder()
             border.lineWidth = width
@@ -975,7 +985,7 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
                 let width = max(0.5, sizes.isEmpty ? 2 : sizes.reduce(0, +) / CGFloat(sizes.count))
                 var r: CGFloat = 0, g: CGFloat = 0, bl: CGFloat = 0, a: CGFloat = 0
                 s.ink.color.getRed(&r, green: &g, blue: &bl, alpha: &a)
-                strokes.append(["pts": flat, "color": [Double(r), Double(g), Double(bl)], "width": Double(width), "marker": s.ink.inkType == .marker])
+                strokes.append(["pts": flat, "color": [Double(r), Double(g), Double(bl)], "width": Double(width), "marker": s.ink.inkType == .marker || a < 0.99])
             }
             pages.append(["index": doc.index(for: page), "strokes": strokes])
         }

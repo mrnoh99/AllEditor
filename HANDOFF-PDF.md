@@ -282,3 +282,9 @@ colour in both); 진단 정보 timings.
     toggle, editor reload). Swift unverified until CI (merge) and the device.
 - 2026-11-30, user on the native screen (build ≥ 444): "이전에 비해서는 매우 빨라졌고 화면의 혼란도 없다" — the
   native direction confirmed on the device.
+- 2026-11-30, device screenshot (main 692969b): tab + AI on the left + native screen work. Fixed: the folded
+  PDFThumbnailView (width 0) drew its page column beside itself over the AI panel → hidden while folded, clipped; the
+  long title wrapped over the page number → one line, middle-truncated, page number as subtitle; highlighter strokes
+  came out dark olive (PencilKit's marker blends with what is under it, and the canvas layer is clear) → the
+  highlighter is a see-through pen (alpha 0.4); saved as a highlighter (alpha < 1 → marker on save / quick save).
+
