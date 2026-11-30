@@ -18,10 +18,10 @@ never open PRs; after a merge, check CI (~14 min later: ieum-ios, xcode-open, We
   the web editor and the iPhone; don't extend it for GoodNotes parity any more — do that in the native screen.
 
 **State at hand-off**
-- main = 3497430 (native screen + search, bookmarks, text markup, text boxes, page order). **The Swift of
-  `AllEditorPdfNative.swift` has never compiled yet**: the ieum-ios CI run on 3497430 was the first. If it failed,
-  read the job log (`gh api repos/mrnoh99/AllEditor/actions/runs/{id}/jobs`, then `.../actions/jobs/{job_id}/logs`),
-  fix, commit on the branch, push, tell the user, merge only when told.
+- main = 3497430 (native screen + search, bookmarks, text markup, text boxes, page order). CI all green on it,
+  including ieum-ios (the full app build: `AllEditorPdfNative.swift` compiles). For a failing ieum-ios later, read the
+  job log (`gh api repos/mrnoh99/AllEditor/actions/runs/{id}/jobs`, then `.../actions/jobs/{job_id}/logs`), fix,
+  commit on the branch, push, tell the user, merge only when told.
 - Nothing of the native screen has been tried on the device yet. Expect first-run issues around: overlay canvas
   coordinates (`takeInk`/`writeInk` assume the overlay = the page's crop box, y down, rotation 0), the PDFKit whole-file
   write time on a 200 MB file, the find bar, the tool row width on small iPads.
