@@ -141,6 +141,10 @@ text layer, lasso, menus, AI.
   background queue at screen scale (≤ 20 MP) 0.15 s after scrolling/zoom stops (KVO on the scroll view's
   contentOffset); timings come back to 진단 정보 as `기기 페이지 선명하게: W×H px, N ms`. Save read-ahead moved to 10 s
   after the first pages (it took 4–7 s alongside them).
+- 2026-11-30, user: "확대 쓰기 칸에 부분적으로만 써진다". Cause: the global pointerdown listener (pdf-pencil.ts) flushed
+  the waiting pen-layer strokes on every touch outside the page's draw layer — including each new stroke in the pad — so
+  earlier strokes left the pad's ink layer and came back only when the drawing-layer picture reloaded. Fix: touches in
+  `.ae-zoom-panel, .ae-zoom-box` don't flush. Test `scripts/dev/pdf/t-zoom-write.js` (4 strokes: none put in, all inked).
 ## 6. Next steps (in order)
 0. Device check of build ≥ this: stroke commits should drop well under 0.4 s (light rows); saved strokes in colour;
    saves of a 200 MB iCloud PDF keep working (watch for 'Cannot download from iCloud' / 'no longer at').
