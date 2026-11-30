@@ -1,5 +1,6 @@
 import PDFKit
 import PencilKit
+import UniformTypeIdentifiers
 import Tauri
 import UIKit
 import WebKit
@@ -75,8 +76,10 @@ extension AllEditorOfficePlugin {
 }
 
 @available(iOS 16.0, *)
-final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, PKCanvasViewDelegate {
-    enum Tool { case pen, eraser, marker, lasso }
+final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, PKCanvasViewDelegate, UIDocumentPickerDelegate, UIGestureRecognizerDelegate {
+    enum Tool { case pen, eraser, marker, lasso, select, text }
+    private var inking: Bool { tool == .pen || tool == .eraser || tool == .marker || tool == .lasso }
+    private let textTap = UITapGestureRecognizer()
     let doc: PDFDocument
     let path: String
     let titleText: String
@@ -146,6 +149,13 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
         thumbs.thumbnailSize = CGSize(width: 90, height: 120)
         thumbs.backgroundColor = UIColor(white: 0.12, alpha: 1)
         NotificationCenter.default.addObserver(self, selector: #selector(pageChanged), name: .PDFViewPageChanged, object: pdfView)
+        NotificationCenter.default.addObserver(self, selector: #selector(selectionChanged), name: .PDFViewSelectionChanged, object: pdfView)
+        NotificationCenter.default.addObserver(self, selector: #selector(annotationHit(_:)), name: .PDFViewAnnotationHit, object: pdfView)
+        pdfView.isFindInteractionEnabled = true // 🔍: the system's find bar over the PDF's text
+        textTap.addTarget(self, action: #selector(textTapped(_:)))
+        textTap.delegate = self
+        textTap.cancelsTouchesInView = false
+        pdfView.addGestureRecognizer(textTap)
         NotificationCenter.default.addObserver(self, selector: #selector(appLeaving), name: UIApplication.didEnterBackgroundNotification, object: nil)
         pageChanged()
         applyTool()
@@ -193,6 +203,8 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
             icon("chevron.left", "홈", #selector(closeTapped)),
             icon("square.grid.2x2", "페이지 목록", #selector(thumbsTapped)),
             icon("square.and.arrow.up", "공유", #selector(shareTapped)),
+            icon("magnifyingglass", "검색", #selector(searchTapped)),
+            bookmarkButton(),
         ])
         let write = icon("pencil.slash", "쓰기 끄기", #selector(writeTapped))
         writeButton = write
@@ -223,7 +235,8 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
             titleButton.trailingAnchor.constraint(lessThanOrEqualTo: right.leadingAnchor, constant: -8),
         ])
         // the tools: pen, eraser, highlighter, lasso | the chosen tool's colors and widths
-        for (t, symbol, label) in [(Tool.pen, "pencil.tip", "펜"), (.eraser, "eraser", "지우개"), (.marker, "highlighter", "형광펜"), (.lasso, "lasso", "올가미")] {
+        for (t, symbol, label) in [(Tool.pen, "pencil.tip", "펜"), (.eraser, "eraser", "지우개"), (.marker, "highlighter", "형광펜"), (.lasso, "lasso", "올가미"),
+                                   (.select, "character.cursor.ibeam", "글자 선택 (형광펜·밑줄·취소선)"), (.text, "textbox", "글상자")] {
             var c = UIButton.Configuration.plain()
             c.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 22, weight: .regular))
             c.baseForegroundColor = .white
@@ -249,13 +262,43 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
     /// the chosen tool's colors and widths beside the tools (as GoodNotes shows them)
     private func buildOptions() {
         for v in optionRow.arrangedSubviews { optionRow.removeArrangedSubview(v); v.removeFromSuperview() }
-        guard tool == .pen || tool == .marker else { return }
-        let colors = tool == .pen ? penColors : markerColors
-        let current = tool == .pen ? penColor : markerColor
+        if tool == .select {
+            // the selected text marked as the editor marks it: real text markup other PDF apps show too
+            let has = pdfView.currentSelection.map { !($0.string ?? "").isEmpty } ?? false
+            let hint = UILabel()
+            hint.text = has ? "" : "손가락이나 펜슬로 글자를 선택하세요"
+            hint.textColor = UIColor(white: 0.8, alpha: 1); hint.font = .systemFont(ofSize: 14)
+            if !has { optionRow.addArrangedSubview(hint); return }
+            for (title, kind, color) in [("형광펜", PDFAnnotationSubtype.highlight, UIColor(red: 1, green: 0.85, blue: 0.2, alpha: 0.5)),
+                                         ("밑줄", .underline, UIColor(red: 0.16, green: 0.42, blue: 1, alpha: 1)),
+                                         ("취소선", .strikeOut, UIColor(red: 0.86, green: 0.22, blue: 0.18, alpha: 1))] {
+                var c = UIButton.Configuration.filled()
+                c.title = title
+                c.baseBackgroundColor = UIColor(white: 1, alpha: 0.15)
+                c.baseForegroundColor = .white
+                optionRow.addArrangedSubview(UIButton(configuration: c, primaryAction: UIAction { [weak self] _ in self?.markSelection(kind, color) }))
+            }
+            var c = UIButton.Configuration.plain()
+            c.title = "복사"; c.baseForegroundColor = .white
+            optionRow.addArrangedSubview(UIButton(configuration: c, primaryAction: UIAction { [weak self] _ in
+                UIPasteboard.general.string = self?.pdfView.currentSelection?.string
+                self?.pdfView.clearSelection()
+            }))
+            return
+        }
+        if tool == .text {
+            let hint = UILabel()
+            hint.text = "글을 넣을 곳을 탭하세요"
+            hint.textColor = UIColor(white: 0.8, alpha: 1); hint.font = .systemFont(ofSize: 14)
+            optionRow.addArrangedSubview(hint)
+        }
+        guard tool == .pen || tool == .marker || tool == .text else { return }
+        let colors = tool == .marker ? markerColors : penColors
+        let current = tool == .marker ? markerColor : penColor
         for col in colors {
             let b = UIButton(primaryAction: UIAction { [weak self] _ in
                 guard let self else { return }
-                if self.tool == .pen { self.penColor = col } else { self.markerColor = col }
+                if self.tool == .marker { self.markerColor = col } else { self.penColor = col }
                 self.applyTool()
             })
             b.backgroundColor = col
@@ -266,6 +309,7 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
             b.heightAnchor.constraint(equalToConstant: 26).isActive = true
             optionRow.addArrangedSubview(b)
         }
+        if tool == .text { return } // a text box takes the pen's color; its size is the text's
         let widths: [CGFloat] = tool == .pen ? [1, 2, 4] : [8, 14, 22]
         let now = tool == .pen ? penWidth : markerWidth
         for (n, w) in widths.enumerated() {
@@ -301,12 +345,16 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
         case .marker: return PKInkingTool(.marker, color: markerColor, width: markerWidth)
         case .eraser: return PKEraserTool(.vector)
         case .lasso: return PKLassoTool()
+        case .select, .text: return PKInkingTool(.pen, color: penColor, width: penWidth * 1.6)
         }
     }
 
     private func applyTool() {
         let t = currentPKTool()
-        for c in canvases.values { c.tool = t; c.isUserInteractionEnabled = writing; c.drawingPolicy = pencilOnly ? .pencilOnly : .anyInput }
+        let ink = writing && inking
+        for c in canvases.values { c.tool = t; c.isUserInteractionEnabled = ink; c.drawingPolicy = pencilOnly ? .pencilOnly : .anyInput }
+        pdfView.isInMarkupMode = ink // off: text can be selected
+        textTap.isEnabled = writing && tool == .text
         for (k, b) in toolButtons {
             b.configuration?.background.backgroundColor = (k == tool && writing) ? UIColor(white: 1, alpha: 0.2) : .clear
             if k == .pen { b.configuration?.baseForegroundColor = penColor == .black ? .white : penColor }
@@ -356,6 +404,9 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
                 UIAction(title: "180°", image: UIImage(systemName: "arrow.triangle.2.circlepath")) { [weak self] _ in self?.rotate(page, 180) },
             ]),
             UIAction(title: "페이지로 이동 (1 – \(doc.pageCount))", image: UIImage(systemName: "arrow.right.doc.on.clipboard")) { [weak self] _ in self?.askGoTo() },
+            UIAction(title: "앞으로 옮기기", image: UIImage(systemName: "arrow.up.doc"), attributes: i == 0 ? .disabled : []) { [weak self] _ in self?.movePage(page, -1) },
+            UIAction(title: "뒤로 옮기기", image: UIImage(systemName: "arrow.down.doc"), attributes: i + 1 >= doc.pageCount ? .disabled : []) { [weak self] _ in self?.movePage(page, 1) },
+            UIAction(title: "다른 PDF 가져오기 (이 페이지 뒤)", image: UIImage(systemName: "doc.badge.arrow.up")) { [weak self] _ in self?.importPdf() },
             UIAction(title: "페이지 지우기", image: UIImage(systemName: "xmark.circle.fill"), attributes: .destructive) { [weak self] _ in self?.deletePage(page) },
         ])
         let settings = UIMenu(title: "설정", options: .displayInline, children: [
@@ -370,7 +421,9 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
         ])
         let document = UIMenu(title: "문서", options: .displayInline, children: [
             UIAction(title: "저장", image: UIImage(systemName: "square.and.arrow.down")) { [weak self] _ in self?.save { _ in } },
-            UIAction(title: "편집기에서 열기 (AI · 글자 · 양식)", image: UIImage(systemName: "doc.text.magnifyingglass")) { [weak self] _ in self?.editorTapped() },
+            UIMenu(title: "고급", image: UIImage(systemName: "wand.and.stars"), children: [
+                UIAction(title: "편집기에서 열기 (AI · 본문 글자 수정 · 양식 · 변환)", image: UIImage(systemName: "doc.text.magnifyingglass")) { [weak self] _ in self?.editorTapped() },
+            ]),
         ])
         return [pageItems, settings, document]
     }
@@ -442,6 +495,131 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
         pdfView.layoutDocumentView()
     }
 
+    // MARK: search, bookmarks, text markup, text boxes, page order, import
+
+    @objc private func searchTapped() {
+        pdfView.findInteraction.presentFindNavigator(showingReplace: false)
+    }
+
+    private func bookmarkButton() -> UIButton {
+        let b = icon("bookmark", "책갈피", #selector(noop))
+        b.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] done in done(self?.bookmarkMenu() ?? []) }])
+        b.showsMenuAsPrimaryAction = true
+        return b
+    }
+
+    /// 🔖: a bookmark for the page on screen, and the document's outline (its top two levels) to go to
+    private func bookmarkMenu() -> [UIMenuElement] {
+        var items: [UIMenuElement] = [UIAction(title: "이 페이지에 책갈피", image: UIImage(systemName: "bookmark.fill")) { [weak self] _ in self?.addBookmark() }]
+        guard let root = doc.outlineRoot, root.numberOfChildren > 0 else { return items }
+        func entry(_ o: PDFOutline) -> UIMenuElement {
+            let label = o.label ?? "—"
+            if o.numberOfChildren > 0 {
+                var kids: [UIMenuElement] = [UIAction(title: label) { [weak self] _ in self?.go(o) }]
+                for k in 0..<min(o.numberOfChildren, 60) { if let c = o.child(at: k) { kids.append(UIAction(title: c.label ?? "—") { [weak self] _ in self?.go(c) }) } }
+                return UIMenu(title: label, children: kids)
+            }
+            return UIAction(title: label) { [weak self] _ in self?.go(o) }
+        }
+        var outline: [UIMenuElement] = []
+        for k in 0..<min(root.numberOfChildren, 80) { if let o = root.child(at: k) { outline.append(entry(o)) } }
+        items.append(UIMenu(title: "목차", options: .displayInline, children: outline))
+        return items
+    }
+
+    private func go(_ o: PDFOutline) {
+        if let d = o.destination { pdfView.go(to: d) } else if let a = o.action as? PDFActionGoTo { pdfView.go(to: a.destination) }
+    }
+
+    private func addBookmark() {
+        guard let page = pdfView.currentPage else { return }
+        let root = doc.outlineRoot ?? PDFOutline()
+        if doc.outlineRoot == nil { doc.outlineRoot = root }
+        let o = PDFOutline()
+        o.label = "책갈피 · \(doc.index(for: page) + 1)쪽"
+        o.destination = PDFDestination(page: page, at: CGPoint(x: 0, y: page.bounds(for: .mediaBox).maxY))
+        root.insertChild(o, at: root.numberOfChildren)
+        markDirty()
+        status.text = "책갈피를 넣었습니다"
+    }
+
+    @objc private func selectionChanged() { if tool == .select { buildOptions() } }
+
+    private func markSelection(_ kind: PDFAnnotationSubtype, _ color: UIColor) {
+        guard let sel = pdfView.currentSelection else { return }
+        for line in sel.selectionsByLine() {
+            for page in line.pages {
+                let a = PDFAnnotation(bounds: line.bounds(for: page), forType: kind, withProperties: nil)
+                a.color = color
+                page.addAnnotation(a)
+            }
+        }
+        pdfView.clearSelection()
+        markDirty()
+        buildOptions()
+    }
+
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+
+    /// 글상자: the text typed goes where the page was tapped
+    @objc private func textTapped(_ g: UITapGestureRecognizer) {
+        let at = g.location(in: pdfView)
+        guard let page = pdfView.page(for: at, nearest: true) else { return }
+        let p = pdfView.convert(at, to: page)
+        let a = UIAlertController(title: "글상자", message: nil, preferredStyle: .alert)
+        a.addTextField { $0.placeholder = "넣을 글" }
+        a.addAction(UIAlertAction(title: "취소", style: .cancel))
+        a.addAction(UIAlertAction(title: "넣기", style: .default) { [weak self, weak a] _ in
+            guard let self, let text = a?.textFields?.first?.text, !text.isEmpty else { return }
+            let font = UIFont.systemFont(ofSize: 14)
+            let size = (text as NSString).boundingRect(with: CGSize(width: 320, height: 2000), options: [.usesLineFragmentOrigin], attributes: [.font: font], context: nil).size
+            let note = PDFAnnotation(bounds: CGRect(x: p.x, y: p.y - size.height - 6, width: size.width + 12, height: size.height + 8), forType: .freeText, withProperties: nil)
+            note.contents = text
+            note.font = font
+            note.fontColor = self.penColor
+            note.color = .clear
+            page.addAnnotation(note)
+            self.markDirty()
+        })
+        present(a, animated: true)
+    }
+
+    /// a tap on a highlight, underline, text box, note or shape: it can be taken off (Ink is in the canvas)
+    @objc private func annotationHit(_ n: Notification) {
+        guard let a = n.userInfo?["PDFAnnotationHit"] as? PDFAnnotation, let page = a.page, a.type != "Link", a.type != "Widget" else { return }
+        let sheet = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
+        sheet.addAction(UIAlertAction(title: "지우기", style: .destructive) { [weak self] _ in page.removeAnnotation(a); self?.markDirty() })
+        sheet.addAction(UIAlertAction(title: "취소", style: .cancel))
+        let r = pdfView.convert(a.bounds, from: page)
+        sheet.popoverPresentationController?.sourceView = pdfView
+        sheet.popoverPresentationController?.sourceRect = r
+        present(sheet, animated: true)
+    }
+
+    private func movePage(_ page: PDFPage, _ by: Int) {
+        let i = doc.index(for: page), j = i + by
+        guard j >= 0, j < doc.pageCount else { return }
+        doc.exchangePage(at: i, withPageAt: j)
+        markDirty()
+        pdfView.go(to: page)
+        pageChanged()
+    }
+
+    private func importPdf() {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.pdf], asCopy: true)
+        picker.delegate = self
+        present(picker, animated: true)
+    }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        guard let url = urls.first, let other = PDFDocument(url: url), let cur = pdfView.currentPage else { return }
+        var at = doc.index(for: cur) + 1
+        for k in 0..<other.pageCount { if let p = other.page(at: k) { doc.insert(p, at: at); at += 1 } }
+        markDirty()
+        status.text = "\(other.pageCount)쪽을 가져왔습니다"
+        pageChanged()
+    }
+
     @objc private func shareTapped() {
         save { [weak self] ok in
             guard let self, ok else { return }
@@ -485,7 +663,7 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
         c.isOpaque = false
         c.drawingPolicy = pencilOnly ? .pencilOnly : .anyInput // a finger scrolls the pages and pinches them
         c.isScrollEnabled = false
-        c.isUserInteractionEnabled = writing
+        c.isUserInteractionEnabled = writing && inking
         c.tool = currentPKTool()
         c.drawing = drawings[id] ?? takeInk(of: page)
         c.delegate = self
