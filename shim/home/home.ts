@@ -1,11 +1,11 @@
 // AllEditor shell: Home (files), Settings, and multi-tab hosting of the editor apps (one iframe per tab).
-import fs, { DOCS_ROOT, USER_ROOT, hydrate, flush, ensureLoaded, listOnly, deviceRef, changedOnDevice } from '../runtime/fs'
+import fs, { DOCS_ROOT, USER_ROOT, hydrate, flush, ensureLoaded, listOnly, changedOnDevice } from '../runtime/fs'
 import '../runtime/pdf-append' // __aeAppendInk for the writing screen's saves
 import { AI_PROVIDERS, defaultAiSettings, sanitizeAiSettings } from '@genoffice/ai-provider'
 import { LANGS, tr } from './i18n'
 import { convertIwork, IWORK_EXT } from '../iwork/convert'
 import { getPrinters, setPrinters, restorePrinters, restoreSettings, backupSettings, sendToPrinter, testPdf, type PrinterCfg } from '../runtime/print'
-import { nativeDictation, nativeShare, nativeAi, isTauriOffice, nativeAppVersion, nativeRename, nativePickDocument, nativeStorageInfo, nativeSetStorage, Filesystem, Directory, readFileBytes, openNativePdf, type AiSnapshot } from '../runtime/native-files'
+import { nativeDictation, nativeShare, nativeAi, isTauriOffice, nativeAppVersion, nativeRename, nativePickDocument, nativeStorageInfo, nativeSetStorage, Filesystem, Directory, readFileBytes, type AiSnapshot } from '../runtime/native-files'
 import { openExternalUrl } from '../runtime/electron'
 import { typedPath, relName, KIND_FOLDERS } from '../runtime/folders'
 import { installDiag, note } from '../runtime/diag'
@@ -720,18 +720,12 @@ const creditEl = () => {
   return p
 }
 const busy = new Set<string>()
-// 필기 화면 (AllEditorPdfNative.swift): on the iPad a PDF opens in the app's own screen, PDFKit pages and PencilKit
-// ink, GoodNotes' way; 편집기 there (or this switch off) gives the web editor (AI, text, forms)
-const nativePdfWanted = () => { try { return isTauriOffice() && !isPhoneScreen() && localStorage.getItem('alleditor.nativePdf') !== '0' } catch { return false } }
-let nativePdfPath: string | null = null
-let nativePdfRef: { rel: string; dir: string } | null = null
-// the writing screen's pen strokes saved as an update at the end of the file (pdf-append.ts __aeAppendInk), called by
-// AllEditorPdfNative.swift with callAsyncJavaScript; false: the screen writes the whole file itself
-;(window as any).__aeNativeSaveInk = async (size: number, pages: unknown) => {
-  const ref = nativePdfRef
-  if (!ref) return { ok: false, error: 'no document' }
-  const r = await (window as any).__aeAppendInk?.(ref.rel, ref.dir, size, pages)
-  if (r?.ok && nativePdfPath) changedOnDevice(nativePdfPath, r.size)
+// 필기 화면 (AllEditorPdfNative.swift): the PDF tab hosts the app's own writing screen (runtime/native-host.ts); its
+// pen strokes are saved here as an update at the end of the file (pdf-append.ts __aeAppendInk), called by the screen
+// with callAsyncJavaScript; {ok:false}: the screen writes the whole file itself
+;(window as any).__aeNativeSaveInk = async (rel: string, dir: string, id: string, size: number, pages: unknown) => {
+  const r = await (window as any).__aeAppendInk?.(rel, dir, size, pages)
+  if (r?.ok && id) changedOnDevice(id, r.size)
   return r ?? { ok: false, error: 'no writer' }
 }
 
@@ -740,14 +734,6 @@ async function openPath(path: string, imported = false, web = false) {
   markUsed(relName(path))
   const name = path.split('/').pop()!, app = appFor(name)
   if (!app) { alert(`${t('unsupported')}: ${name}`); return }
-  if (app === 'pdf' && !web && nativePdfWanted() && !tabs.some((x) => x.path && x.path.normalize('NFC') === path.normalize('NFC'))) {
-    if (imported) await noteImport(path)
-    const ref = deviceRef(path)
-    nativePdfPath = path
-    nativePdfRef = ref
-    if (await openNativePdf(ref.rel, name, ref.dir)) return
-    nativePdfPath = null // not here (an older iPadOS, a password): the web editor
-  }
   // an open tab of it comes forward as it is; a new one is not started for a document this device cannot hold
   if (!tabs.some((x) => x.path && x.path.normalize('NFC') === path.normalize('NFC')) && !fitsDevice(path)) return
   const kind = IWORK_EXT[ext(name)]
@@ -1517,10 +1503,8 @@ async function boot() {
   window.addEventListener('message', (e) => {
     // the writing screen closed (AllEditorPdfNative.swift): the file may be new on the device; 편집기 opens it here
     if (e.data?.type === 'ae-native-pdf') {
-      const p = nativePdfPath
-      if (p && Number(e.data.size) > 0) changedOnDevice(p, Number(e.data.size))
-      if (e.data.action === 'editor' && p) void openPath(p, false, true)
-      else if (tabs.find((t) => t.id === active)?.kind === 'home') renderHome()
+      if (typeof e.data.id === 'string' && Number(e.data.size) > 0) changedOnDevice(e.data.id, Number(e.data.size))
+      if (e.data.action === 'home') activate('home')
       return
     }
     if (e.data?.type === 'ae-native-note' && typeof e.data.text === 'string') { note(e.data.text); return }

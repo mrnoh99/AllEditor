@@ -19,10 +19,17 @@ struct AEOpenPdfArgs: Decodable {
     let path: String
     let title: String?
     let coordinated: Bool?
+    /// hosted in a PDF tab (shim/runtime/native-host.ts): the tab's id, and where the file is for the quick save
+    let id: String?
+    let embedded: Bool?
+    let rel: String?
+    let dir: String?
 }
 
 enum AEPdfNative {
     static weak var webView: WKWebView?
+    /// the writing screens hosted in tabs, by tab id
+    static var hosts: [String: UIViewController] = [:]
 
     static func post(_ body: [String: Any]) {
         guard let data = try? JSONSerialization.data(withJSONObject: body), let json = String(data: data, encoding: .utf8) else { return }
@@ -51,8 +58,32 @@ enum AEPdfNative {
     }
 }
 
+/// the tab's messages: {action:'place', id, rect:[x,y,w,h] in the top page's CSS px, visible} and {action:'close', id}
+final class AENativePdfHandler: NSObject, WKScriptMessageHandler {
+    static let shared = AENativePdfHandler()
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard #available(iOS 16.0, *), let m = message.body as? [String: Any], let id = m["id"] as? String,
+              let vc = AEPdfNative.hosts[id] as? AEPdfNoteController else { return }
+        switch m["action"] as? String {
+        case "place":
+            if let r = m["rect"] as? [Double], r.count == 4 {
+                vc.view.frame = CGRect(x: r[0], y: r[1], width: max(0, r[2]), height: max(0, r[3]))
+            }
+            vc.view.isHidden = !((m["visible"] as? Bool) ?? true)
+        case "close":
+            vc.closeHosted()
+        default: break
+        }
+    }
+}
+
 func aeInstallNativePdf(_ webView: WKWebView) {
     AEPdfNative.webView = webView
+    let start = {
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: "aeNativePdf")
+        webView.configuration.userContentController.add(AENativePdfHandler.shared, name: "aeNativePdf")
+    }
+    if Thread.isMainThread { start() } else { DispatchQueue.main.async(execute: start) }
 }
 
 extension AllEditorOfficePlugin {
@@ -65,10 +96,25 @@ extension AllEditorOfficePlugin {
             guard let doc = PDFDocument(url: URL(fileURLWithPath: a.path)) else { invoke.reject("cannot open the PDF"); return }
             if doc.isLocked { invoke.reject("locked"); return } // a password: the web editor asks for it
             let vc = AEPdfNoteController(doc: doc, path: a.path, title: a.title ?? "", coordinated: a.coordinated ?? false)
-            vc.modalPresentationStyle = .fullScreen
-            var top = root
-            while let p = top.presentedViewController { top = p }
-            top.present(vc, animated: false)
+            vc.hostId = a.id ?? ""
+            vc.rel = a.rel ?? ""
+            vc.dirName = a.dir ?? "documents"
+            if a.embedded == true, let wv = AEPdfNative.webView, let id = a.id {
+                // in its tab: laid over the tab's area by the tab's 'place' messages, hidden until the first one
+                (AEPdfNative.hosts[id] as? AEPdfNoteController)?.removeHosted()
+                vc.embedded = true
+                root.addChild(vc)
+                vc.view.isHidden = true
+                vc.view.frame = .zero
+                wv.addSubview(vc.view)
+                vc.didMove(toParent: root)
+                AEPdfNative.hosts[id] = vc
+            } else {
+                vc.modalPresentationStyle = .fullScreen
+                var top = root
+                while let p = top.presentedViewController { top = p }
+                top.present(vc, animated: false)
+            }
             AEPdfNative.note("필기 화면 열기: \(doc.pageCount)쪽, \(Int((CACurrentMediaTime() - t0) * 1000)) ms")
             invoke.resolve(["ok": true])
         }
@@ -84,6 +130,13 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
     let path: String
     let titleText: String
     let coordinated: Bool
+    var hostId = ""
+    var rel = ""
+    var dirName = "documents"
+    var embedded = false
+    private var listening = false
+    /// where 받아쓰기 and 글상자 put their text: the last place tapped with 글상자, else the middle of the page shown
+    private var textPlace: (PDFPage, CGPoint)?
     private let pdfView = PDFView()
     private let thumbs = PDFThumbnailView()
     private var thumbsWidth: NSLayoutConstraint?
@@ -208,9 +261,10 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
         let left = UIStackView(arrangedSubviews: [
             icon("chevron.left", "홈", #selector(closeTapped)),
             icon("square.grid.2x2", "페이지 목록", #selector(thumbsTapped)),
-            icon("square.and.arrow.up", "공유", #selector(shareTapped)),
             icon("magnifyingglass", "검색", #selector(searchTapped)),
-            bookmarkButton(),
+            icon("square.and.arrow.up", "공유", #selector(shareTapped)),
+            micButton(),
+            icon("sparkles", "AI", #selector(aiTapped)),
         ])
         let write = icon("pencil.slash", "쓰기 끄기", #selector(writeTapped))
         writeButton = write
@@ -221,7 +275,7 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
         status.font = .systemFont(ofSize: 13)
         let right = UIStackView(arrangedSubviews: [status, icon("arrow.uturn.backward", "실행 취소", #selector(undoTapped)),
                                                    icon("arrow.uturn.forward", "다시 실행", #selector(redoTapped)),
-                                                   icon("doc.badge.plus", "페이지 추가", #selector(addPageTapped)), write, more])
+                                                   bookmarkButton(), icon("doc.badge.plus", "페이지 추가", #selector(addPageTapped)), write, more])
         for r in [left, right] { r.axis = .horizontal; r.alignment = .center; r.spacing = 4; r.translatesAutoresizingMaskIntoConstraints = false; nav.addSubview(r) }
         var tc = UIButton.Configuration.plain()
         tc.title = titleText
@@ -572,6 +626,7 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
         let at = g.location(in: pdfView)
         guard let page = pdfView.page(for: at, nearest: true) else { return }
         let p = pdfView.convert(at, to: page)
+        textPlace = (page, p)
         let a = UIAlertController(title: "글상자", message: nil, preferredStyle: .alert)
         a.addTextField { $0.placeholder = "넣을 글" }
         a.addAction(UIAlertAction(title: "취소", style: .cancel))
@@ -639,15 +694,100 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
     @objc private func closeTapped() {
         save { [weak self] ok in
             guard let self, ok else { return }
-            self.finish(action: "closed")
+            if self.embedded { self.tell("home") } else { self.finish(action: "closed") }
         }
     }
 
     @objc private func editorTapped() {
         save { [weak self] ok in
             guard let self, ok else { return }
-            self.finish(action: "editor")
+            if self.embedded { self.tell("editor") } else { self.finish(action: "editor") }
         }
+    }
+
+    @objc private func aiTapped() { tell("ai") }
+
+    /// a message to the tab (and the home page): {type:'ae-native-pdf', action, id, size}
+    private func tell(_ action: String) {
+        let size = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? NSNumber)?.intValue ?? 0
+        AEPdfNative.post(["type": "ae-native-pdf", "action": action, "id": hostId, "size": size])
+    }
+
+    /// the tab closed or reopened as the editor: saved, then gone
+    func closeHosted() {
+        if listening { stopListening() }
+        save { [weak self] _ in self?.removeHosted() }
+    }
+
+    func removeHosted() {
+        if AEPdfNative.hosts[hostId] === self { AEPdfNative.hosts[hostId] = nil }
+        willMove(toParent: nil)
+        view.removeFromSuperview()
+        removeFromParent()
+    }
+
+    // MARK: 받아쓰기 (the app's own speech recognition, AllEditorDictation.swift): the words become a text box
+
+    private var micBtn: UIButton?
+    private func micButton() -> UIButton {
+        let b = icon("mic", "받아쓰기", #selector(micTapped))
+        micBtn = b
+        return b
+    }
+
+    @objc private func micTapped() {
+        if listening { stopListening(); return }
+        listening = true
+        micBtn?.configuration?.image = UIImage(systemName: "mic.fill")
+        micBtn?.configuration?.baseForegroundColor = .systemRed
+        status.text = "듣는 중…"
+        AEDictation.shared.nativeListener = { [weak self] text, final in
+            guard let self else { return }
+            self.status.text = text.isEmpty ? "듣는 중…" : String(text.suffix(30))
+            if final {
+                self.endListening()
+                if !text.isEmpty { self.putText(text) }
+            }
+        }
+        AEDictation.shared.start(lang: Locale.preferredLanguages.first?.hasPrefix("en") == true ? "en-US" : "ko-KR") { [weak self] err in
+            guard let err else { return }
+            DispatchQueue.main.async {
+                self?.endListening()
+                self?.status.text = err == "speech-denied" || err == "mic-denied" ? "마이크·음성 인식 허용이 필요합니다" : "받아쓰기 안 됨"
+            }
+        }
+    }
+
+    private func stopListening() { AEDictation.shared.stop() } // the last words come as final, then endListening
+
+    private func endListening() {
+        listening = false
+        AEDictation.shared.nativeListener = nil
+        micBtn?.configuration?.image = UIImage(systemName: "mic")
+        micBtn?.configuration?.baseForegroundColor = .systemBlue
+    }
+
+    /// text as a text box: where 글상자 last tapped, else in the middle of the page on screen
+    private func putText(_ text: String) {
+        var target = textPlace
+        if target == nil, let page = pdfView.currentPage {
+            let mid = CGPoint(x: pdfView.bounds.midX, y: pdfView.bounds.midY)
+            target = (page, pdfView.convert(mid, to: page))
+        }
+        guard let place = target else { return }
+        let page = place.0, p = place.1
+        let font = UIFont.systemFont(ofSize: 14)
+        let size = (text as NSString).boundingRect(with: CGSize(width: 320, height: 4000), options: [.usesLineFragmentOrigin], attributes: [.font: font], context: nil).size
+        let note = PDFAnnotation(bounds: CGRect(x: p.x, y: p.y - size.height - 6, width: size.width + 12, height: size.height + 8), forType: .freeText, withProperties: nil)
+        note.contents = text
+        note.font = font
+        note.fontColor = penColor
+        note.color = .clear
+        page.addAnnotation(note)
+        // the next one goes under it
+        textPlace = (page, CGPoint(x: p.x, y: p.y - size.height - 14))
+        markDirty()
+        status.text = "받아쓴 글을 넣었습니다"
     }
 
     @objc private func appLeaving() { if dirty { save { _ in } } }
@@ -812,7 +952,7 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
     private func save(_ done: @escaping (Bool) -> Void) {
         flushCanvases()
         guard dirty else { done(true); return }
-        if !structural, !inkChanged.isEmpty, let wv = AEPdfNative.webView { quickSave(wv, done); return }
+        if !structural, !inkChanged.isEmpty, !rel.isEmpty, let wv = AEPdfNative.webView { quickSave(wv, done); return }
         fullSave(done)
     }
 
@@ -840,7 +980,7 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
             pages.append(["index": doc.index(for: page), "strokes": strokes])
         }
         let size = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? NSNumber)?.intValue ?? 0
-        wv.callAsyncJavaScript("return await window.__aeNativeSaveInk(size, pages)", arguments: ["size": size, "pages": pages], in: nil, in: .page) { [weak self] result in
+        wv.callAsyncJavaScript("return await window.__aeNativeSaveInk(rel, dir, id, size, pages)", arguments: ["rel": rel, "dir": dirName, "id": hostId, "size": size, "pages": pages], in: nil, in: .page) { [weak self] result in
             guard let self else { return }
             var ok = false
             if case .success(let v) = result, let d = v as? [String: Any], (d["ok"] as? Bool) == true { ok = true }
@@ -849,6 +989,7 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
                 self.inkChanged.removeAll()
                 self.status.text = "저장됨"
                 AEPdfNative.note("필기 화면 저장 (덧붙이기): \(pages.count)쪽, \(Int((CACurrentMediaTime() - t0) * 1000)) ms")
+                self.tell("saved")
                 done(true)
             } else {
                 AEPdfNative.note("필기 화면 덧붙이기 안 됨 → 전체 저장")
@@ -881,7 +1022,7 @@ final class AEPdfNoteController: UIViewController, PDFPageOverlayViewProvider, P
             // the strokes stay the canvases' (drawn once, still erasable): out of the pages again
             for (page, a) in added { page.removeAnnotation(a) }
             view.isUserInteractionEnabled = true
-            if ok { dirty = false; structural = false; inkChanged.removeAll(); status.text = "저장됨" } else { status.text = "저장 실패" }
+            if ok { dirty = false; structural = false; inkChanged.removeAll(); status.text = "저장됨"; tell("saved") } else { status.text = "저장 실패" }
             AEPdfNative.note("필기 화면 저장: \(added.count)획, 쓰기 \(Int((tw - t0) * 1000)) ms · 바꾸기 \(Int((CACurrentMediaTime() - tw) * 1000)) ms")
             if !ok {
                 let alert = UIAlertController(title: "저장하지 못했습니다", message: "다시 시도하거나 편집기에서 저장해 보세요.", preferredStyle: .alert)

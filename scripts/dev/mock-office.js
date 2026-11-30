@@ -11,6 +11,8 @@ http.createServer((req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*')
   // documents as raw bytes (office.rs AEFiles/readFileRaw, writeFileRaw): path and dir in the query
   // a page drawn by the device (office.rs AEFiles/pageImage, PDFKit there): poppler here, when installed
+  // the writing screen (AllEditorPdfNative.swift): here only accepted, so the tab's hosting can be tested
+  if (p === '/__ae/AEFiles/openPdfNative') { log.push('AEFiles.openPdfNative ' + (u.searchParams.get('path') ?? '')); res.writeHead(200, { 'content-type': 'application/json', 'access-control-allow-origin': '*' }); res.end('{"ok":true}'); return }
   if (p === '/__ae/AEFiles/pageImage') {
     const base = u.searchParams.get('dir') === 'support' ? SUP : DOCS, f = path.join(base, u.searchParams.get('path') ?? '')
     const n = Number(u.searchParams.get('page') ?? 0) + 1, w = Math.round(Number(u.searchParams.get('width') ?? 800))

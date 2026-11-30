@@ -6,6 +6,7 @@ import { installAiToggle } from './ai-toggle'
 import { installBundledFonts } from './fonts'
 import { installPdfPencil } from './pdf-pencil'
 import { installNativePages } from './native-pages'
+import { installNativeHost } from './native-host'
 import { installPinchZoom } from './pinch'
 import { installViewer } from './viewer'
 import { installHwpPrintDialog } from './hwp-print'
@@ -68,7 +69,7 @@ export function start(app: string, register: (open: string | null) => void, prel
   addEventListener('scroll', () => { if (scrollY || scrollX) scrollTo(0, 0) }, { passive: true })
   // the editors' own main-process code (dialogs, untitled names) speaks the app's language (Korean unless English is chosen)
   try { setUiLang((JSON.parse(localStorage.getItem('alleditor.settings') || '{}').language ?? 'ko') === 'en' ? 'en' : 'ko') } catch { setUiLang('ko') }
-  if (app === 'pdf') { installPdfPencil(); installNativePages() }
+  if (app === 'pdf') { installPdfPencil(); installNativePages(); installNativeHost() }
   if (app === 'hwp') installHwpPrintDialog()
   installPinchZoom() // two fingers zoom the document, not the app
   installViewer(app) // 전체보기

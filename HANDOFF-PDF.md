@@ -10,8 +10,10 @@ never open PRs; after a merge, check CI (~14 min later: ieum-ios, xcode-open, We
 ## 0. CURRENT DIRECTION AND STATE (2026-11-30, read this first)
 
 **User's decision:** "일반 기능은 GoodNotes와 동일하게, 현재 엔진으로 추가된 기능은 남겨서 쓰는 방식".
-- On the iPad a PDF opens in the app's **own native writing screen** (§7): PDFKit pages + PencilKit ink, GoodNotes'
-  bars and menus. Everything GoodNotes does for a PDF belongs there (the queue is §8).
+- On the iPad a PDF opens as an ordinary **tab** of the app (user: "원래 프로그램의 탭 형식을 유지"), and the tab hosts
+  the app's **own native writing screen** (§7): PDFKit pages + PencilKit ink, GoodNotes' bars and menus, laid over the
+  tab's area; the web editor's **AI panel stays in a strip on the left** (user: "왼쪽에 AI 윈도우"), toggled by the
+  screen's ✨ AI button. Everything GoodNotes does for a PDF belongs in the screen (the queue is §8).
 - The 이음오피스 web PDF editor stays for what only it can do — AI (요약 · 번역 · 질문), body-text editing, forms,
   conversion: reached from the native screen's ⋯ › 고급 › 편집기에서 열기 (`home.ts openPath(p, false, true)`).
 - §1–§6 describe the **web** PDF path (pen layer, native-page drawing under WebKit, appended saves). It still serves
@@ -264,4 +266,18 @@ colour in both); 진단 정보 timings.
   the whole write. Test `scripts/dev/pdf/t-native-ink-save.js` (2 Ink → 4, +2.8 KB, renders). (2) **sharp ink** — each
   page canvas's contentScaleFactor follows the PDFView zoom (`sharpen`, ≤48 MP per page) on `PDFViewScaleChanged`.
   Device-unverified.
+- 2026-11-30, user: mic missing in the top row (bookmark → right side, 🎤 in its place); keep the app's tabs and open
+  the AI on the left. Done:
+  - `shim/runtime/native-host.ts` (pdf frame): unless `?web=1` (or phone / `alleditor.nativePdf`='0'), the frame
+    hides the editor's ribbon and page area (`html.ae-native-host`), keeps `.ai-dock`, calls `openNativePdf(rel,
+    title, dir, id)` (id = the document path) and sends `aeNativePdf` {place, id, rect (right of the AI dock), visible}
+    every change, {close} on pagehide. It obeys {type:'ae-native-pdf', id, action}: ai (`__aeSetAiOpen`, App.tsx
+    pair), editor (reload with ?web=1), saved (size). native-pages.ts stays off in a hosted frame.
+  - Swift: `openPdfNative` with `embedded` adds the controller as a child over the web view (`AEPdfNative.hosts[id]`),
+    `AENativePdfHandler` places/hides it and closes it (saving first). Top row: ‹ (home tab) ▦ 🔍 ⇪ 🎤 ✨AI … ↶ ↷ 🔖 ⊕
+    ✎̸ ⋯. 🎤 = `AEDictation` with a native listener: the words go into a text box (where 글상자 last tapped, else the
+    page middle; the next one under it). Quick save now `__aeNativeSaveInk(rel, dir, id, size, pages)`.
+  - home.ts no longer opens PDFs full screen; it only provides `__aeNativeSaveInk` and activates home on 'home'.
+  - mock: `AEFiles/openPdfNative` answers ok; test `scripts/dev/pdf/t-native-host.js` (rect 360→34 with AI
+    toggle, editor reload). Swift unverified until CI (merge) and the device.
 
