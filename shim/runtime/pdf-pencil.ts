@@ -396,7 +396,8 @@ function updateDetail() {
   const sc = document.querySelector<HTMLElement>('.pdf-scroll'); if (!sc) return
   const view = sc.getBoundingClientRect()
   const dpr = Math.min(window.devicePixelRatio || 1, 2)
-  for (const page of document.querySelectorAll<HTMLElement>('.pdf-page')) {
+  for (const page of detailNear(sc)) {
+    if (!page.isConnected) continue
     const r = page.getBoundingClientRect()
     const holder = page.querySelector<HTMLElement>('.pdf-page-content')
     const old = holder?.querySelector<HTMLImageElement>(`img.${DETAIL}`) ?? null
@@ -432,6 +433,24 @@ function updateDetail() {
   }
 }
 let detailNotes = 0
+// the pages on or near the screen, kept by an IntersectionObserver: going over every page of a 3341-page PDF each
+// time cost the page time
+const detailSeen = new Set<HTMLElement>()
+let detailIo: IntersectionObserver | null = null, detailRoot: Element | null = null, detailCount = -1, detailCountAt = 0
+function detailNear(sc: HTMLElement): Set<HTMLElement> {
+  const now = performance.now()
+  if (!detailIo || detailRoot !== sc || now - detailCountAt > 1000) {
+    detailCountAt = now
+    const pages = sc.querySelectorAll<HTMLElement>('.pdf-page')
+    if (!detailIo || detailRoot !== sc || pages.length !== detailCount) {
+      detailIo?.disconnect(); detailSeen.clear()
+      detailIo = new IntersectionObserver((es) => { for (const e of es) { const el = e.target as HTMLElement; if (e.isIntersecting) detailSeen.add(el); else detailSeen.delete(el) } }, { root: sc, rootMargin: '200px 0px' })
+      for (const p of pages) detailIo.observe(p)
+      detailRoot = sc; detailCount = pages.length
+    }
+  }
+  return detailSeen
+}
 addEventListener('scroll', (e) => { if ((e.target as Element | null)?.classList?.contains?.('pdf-scroll')) detailLater() }, true)
 addEventListener('resize', detailLater)
 // a zoom (the slider, a pinch) changes the pages' size without a scroll every time

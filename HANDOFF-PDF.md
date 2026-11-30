@@ -123,10 +123,20 @@ text layer, lasso, menus, AI.
   kinds) and `__aeEraseHighlightAt` removes all four text marks; 확대 쓰기 pad shows strokes already in the document
   (the draw layer svg as a picture) and, for natively drawn big PDFs, asks the iPad for the box's part (crop).
   Tests: `scripts/dev/pdf/t-erase-marks.js`, `t-zoom-strokes.js`.
+- 2026-11-30, device log (build 428): big-file reads are fast (0–1 ms per 64 KB; one ~390 ms read per 20 = a stall
+  that happened to fall on it). The ~0.4 s cost is **main-thread work**: every edit (each stroke put in, page set
+  change) re-rendered the editor's 3341 page rows. Fix: App.tsx rows far from the screen are light boxes when the PDF
+  has > 150 pages (`!rowVisible && rows.length > 150`); `t-long.js` (400 pages): 398 light rows at open, far pages draw
+  on scroll. Also: the crop overlay and native-pages page-count checks no longer walk all pages.
+- 2026-11-30, user: after a save failure ("Cannot write file: No such file or directory") saved strokes showed **black**
+  and the highlighter blotchy — PDFKit redraws saved markup annotations its own way (our /AP is ignored there; the file
+  is correct: /C, /AP, /P ref verified). Fix: PdfPage sends any page with annotations other than Link/Popup to pdf.js
+  (`data-ae-no-native`), so native drawing is used only for pages without marks. Save failure: `append_bytes` now
+  downloads an iCloud placeholder first (office.rs); the message names the path if the file is gone. Cause unconfirmed
+  (likely iCloud let the 200 MB file go after a coordinated replace).
 ## 6. Next steps (in order)
-0. **Read the next device log's `큰 파일 조각 읽기` line.** If reads average ≈ 390 ms, the cost is per request in the
-   office:// path (WKURLSchemeHandler → Rust → file): batch neighbouring range requests into one, raise the range chunk
-   (64 KB → 512 KB), or cache the file's first/last MB and the xref area in memory after open.
+0. Device check of build ≥ this: stroke commits should drop well under 0.4 s (light rows); saved strokes in colour;
+   saves of a 200 MB iCloud PDF keep working (watch for 'Cannot download from iCloud' / 'no longer at').
 1. **Device check by the user** (main ≥ 8a3a6f8): open a big PDF, page through, pinch zoom, write, save; send
    설정 › 진단 정보 (+ screenshots if something looks wrong). Look for `기기 페이지: 기기가 그림` and page/save timings.
 2. If `웹이 그림 (no native scroll view for the pages)`: WebKit gave the iframe's `.pdf-scroll` no UIScrollView. Plan B:

@@ -22,7 +22,12 @@ let shown = new Set<HTMLElement>()
 // a big PDF) cost the page time while the Pencil was writing
 const near = new Set<HTMLElement>()
 let io: IntersectionObserver | null = null, ioRoot: Element | null = null, ioCount = -1
+let watchedAt = 0
 function watchPages(sc: HTMLElement) {
+  // the page count is looked at once a second, not every frame
+  const now = performance.now()
+  if (io && ioRoot === sc && now - watchedAt < 1000) return
+  watchedAt = now
   const pages = sc.querySelectorAll<HTMLElement>('.pdf-page')
   if (io && ioRoot === sc && ioCount === pages.length) return
   io?.disconnect(); near.clear()
