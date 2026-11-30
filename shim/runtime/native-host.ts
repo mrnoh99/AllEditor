@@ -146,7 +146,15 @@ export function installNativeHost() {
       const rect = [Math.round(fx + left), Math.round(fy + m.top), Math.round(m.right - left), Math.round(m.bottom - m.top)]
       const msg = { action: 'place', id, rect, visible }
       const sig = JSON.stringify(msg)
-      if (sig !== last) { last = sig; try { h.postMessage(msg) } catch {} }
+      if (sig !== last) {
+        last = sig; try { h.postMessage(msg) } catch {}
+        // 진단: where the screen goes and what the page around it looks like (a misplaced screen shows up here)
+        try {
+          const rb = document.querySelector<HTMLElement>('.ribbon')?.getBoundingClientRect()
+          const dk = dock?.getBoundingClientRect()
+          note(`필기 화면 위치: rect=${rect.join(',')} 보임=${visible} 창=${innerWidth}x${innerHeight} 프레임=${fx},${fy} main=${Math.round(m.left)},${Math.round(m.top)},${Math.round(m.right)},${Math.round(m.bottom)} 리본=${rb ? [rb.left, rb.top, rb.width, rb.height].map(Math.round).join(',') : '없음'} dock=${dk ? [dk.left, dk.width].map(Math.round).join(',') : '없음'} 번들=ribbon-v1`)
+        } catch {}
+      }
     }
     // the quick-access 저장 / 취소 / 다시 실행 are disabled while the (hidden) web document is unchanged: the screen decides
     document.querySelectorAll<HTMLButtonElement>('.ribbon-tabs > .qa-btn:nth-child(-n+3)').forEach((b) => { if (b.disabled) b.disabled = false })
